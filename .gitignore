@@ -44,3 +44,5 @@ text-to-speech/comparison_output*/
 !/dropcaster-docker/audio/evergreen/channel.example.yml
 !/dropcaster-docker/audio/evergreen/index.example.html
 /prepare-text/vision-deferrals.json
+/.env.bak*
+.playwright-mcp/
