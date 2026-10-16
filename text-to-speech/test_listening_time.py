@@ -4,6 +4,8 @@ import logging
 import os
 import pathlib
 import tempfile
+from contextlib import ExitStack
+from unittest.mock import patch
 
 from podcast_shared import LISTENING_TIME_MARKER
 from pydub import AudioSegment
@@ -147,10 +149,38 @@ def check_comment_episode_splices_after_header() -> None:
     _require(published[:4] == [header_ms, PAUSE_MS, phrase_ms, PAUSE_MS], f"bad splice: {published[:4]}")
 
 
+def check_description_quotes_the_listening_time() -> None:
+    """Check the episode description leads with the same listening time the audio speaks."""
+    os.environ["LISTENING_SPEED"] = "1.5"
+    described: list[str] = []
+
+    def capture_tags(_path: str, **tags: str) -> None:
+        described.append(tags["description"])
+
+    def summary(*_: object) -> str:
+        return "Summary."
+
+    with tempfile.TemporaryDirectory() as feed, ExitStack() as stack:
+
+        def feed_dir(*_: object) -> str:
+            return feed
+
+        _ = stack.enter_context(patch.object(tts, "resolve_feed_dir", feed_dir))
+        _ = stack.enter_context(patch.object(tts, "generate_summary", summary))
+        _ = stack.enter_context(patch.object(tts, "apply_id3_tags", capture_tags))
+        segments = [AudioSegment.silent(duration=150_000)]
+        tts.finalize_episode("20260924-120000-Blog- Title", {"from": "Blog", "title": "Title"}, "Body.", segments)
+    _require(
+        described[0].startswith("Listening time: 1 minute, 40 seconds.<br/><br/>Summary."),
+        f"description lacks the listening time: {described!r}",
+    )
+
+
 if __name__ == "__main__":
     check_resynthesizes_when_own_length_changes_time()
     check_missing_clip_publishes_without_it()
     check_wavenet_article_splices_after_intro()
     check_unmarked_article_announces_first()
     check_comment_episode_splices_after_header()
+    check_description_quotes_the_listening_time()
     logging.info("listening time tests passed.")

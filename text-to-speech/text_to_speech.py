@@ -258,17 +258,24 @@ def resolve_narrator(metadata: dict[str, str], rules: list[NarratorRule]) -> Nar
 
 
 def build_description(
-    summary: str, title: str, source_url: str, source_kind: str, source_name: str = "", intake_type: str = ""
+    summary: str,
+    title: str,
+    source_url: str,
+    source_kind: str,
+    source_name: str = "",
+    intake_type: str = "",
+    listening_time: str = "",
 ) -> str:
     """Build an HTML description string for the MP3 ID3 tag.
 
     Returns:
-        HTML-formatted description with summary, title, and source link.
+        HTML-formatted description: the listening time (when given), summary, title, and source link.
 
     """
     description_body = summary or "Summary unavailable."
     title_line = title or "Untitled"
-    parts = [description_body, f"Title: {title_line}"]
+    parts = [listening_time] if listening_time else []
+    parts += [description_body, f"Title: {title_line}"]
     if intake_type:
         intake_label = INTAKE_TYPE_LABELS.get(intake_type, intake_type)
         parts.append(f"Via: {intake_label}")
@@ -795,7 +802,14 @@ def finalize_episode(
     meta_intake_type = metadata.get("intake_type", "").strip()
     if meta_title or meta_source_url:
         logging.info("Using metadata for summary and description")
+    logging.info("Stitching together %d audio segments for %s", len(segments), name)
+    audio = join_segments(segments)
+    if audio is None:
+        msg = f"No audio segments for {name}"
+        raise ValueError(msg)
+
     summary = summary_override or generate_summary(content_text, meta_title)
+    # The same figure the episode speaks after its intro: the finished audio's length at LISTENING_SPEED.
     description = build_description(
         summary,
         meta_title,
@@ -803,13 +817,8 @@ def finalize_episode(
         meta_source_kind,
         meta_source_name,
         meta_intake_type,
+        listening_time=listening_time_phrase(len(audio), listening_speed()),
     )
-
-    logging.info("Stitching together %d audio segments for %s", len(segments), name)
-    audio = join_segments(segments)
-    if audio is None:
-        msg = f"No audio segments for {name}"
-        raise ValueError(msg)
 
     current_datetime = datetime.now(tz=UTC).strftime("%Y%m%d")
     if annotation:
