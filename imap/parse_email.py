@@ -477,7 +477,11 @@ def main() -> None:
                         email_text_raw, body_header = email_body(msg)
                     all_links = extract_links_from_email(msg)
                     source_url = find_source_url(all_links, source_kind, subject_raw, custom_source)
-                    if not source_url:
+                    if not source_url and source_kind == "beehiiv":
+                        # Email-only beehiiv sends (event promos, team notes) have no web
+                        # version and so no "Read Online" link; that's expected, not an error.
+                        logging.info("Beehiiv email has no web version; no source URL")
+                    elif not source_url:
                         source_kind = "unknown"
                         send_gotify_notification(
                             "Unknown email source",
