@@ -1,0 +1,33 @@
+[project]
+name = "voice-studio"
+version = "0.1.0"
+description = "Private narrator settings and preview page for podcast-transcribe"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "ruamel.yaml>=0.18",
+    "podcast-shared",
+    "pydub>=0.25.1",
+    "pyyaml>=6.0.3",
+    "google-cloud-texttospeech>=2.23.0",
+]
+
+[dependency-groups]
+dev = [
+    "basedpyright>=1.20.0",
+    "ruff>=0.7.0",
+    "httpx>=0.27",
+    "pydub-stubs>=0.25.1.6",
+    "types-pyyaml>=6.0.12.20260518",
+]
+
+[tool.ruff]
+extend = "../pyproject.toml"
+
+[tool.basedpyright]
+extends = "../pyproject.toml"
+extraPaths = ["../text-to-speech"]
+
+[tool.uv.sources]
+podcast-shared = { path = "../shared", editable = true }
