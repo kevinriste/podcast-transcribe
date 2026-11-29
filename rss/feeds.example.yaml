@@ -19,6 +19,16 @@ feeds:
     mode: description
     seed_backfill: 5
 
+  # YouTube playlist (newest-first, e.g. a show's episode playlist, or a
+  # channel's https://www.youtube.com/@handle/videos): yt-dlp lists its newest 15
+  # videos and each new one's audio goes straight into the podcast feed,
+  # skipping TTS. include_pattern (case-insensitive regex, any mode) keeps only
+  # entries whose title or description matches, e.g. one host's episodes.
+  - url: https://www.youtube.com/playlist?list=PLxxxxxxxxxxxxxxxx
+    mode: youtube
+    include_pattern: "Jane Example"
+    seed_backfill: 1
+
   # Paywalled/JS-rendered source: fetch the full article via the authenticated
   # scraper and verify completeness by requiring at least one check phrase
   # (e.g. an author-bio line that only appears in the full article).

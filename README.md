@@ -90,7 +90,8 @@ flowchart TB
 | **Custom publishers** | Gmail IMAP | Sender-matched rules in `imap/sources.yaml` (HTML-body extraction, link-finding) |
 | **Article links** | Email with subject "link" | Fetched via headless Chromium (Playwright) + trafilatura |
 | **YouTube** | Email with subject "youtube" | Audio downloaded via yt-dlp, bypasses TTS pipeline |
-| **RSS feeds** | RSS, configured in `rss/feeds.yaml` | Per-feed handling: full-article scraper, description, or content extraction |
+| **YouTube playlists/channels** | RSS, `mode: youtube` in `rss/feeds.yaml` | Each new video's audio via yt-dlp; `include_pattern` keeps only matching videos |
+| **RSS feeds** | RSS, configured in `rss/feeds.yaml` | Per-feed handling: full-article scraper, description, or content extraction; optional `include_pattern` filter |
 | **Blog/archive** | Scheduled, one post per day | `archive/check-archive.py` walks `posts.json`, optional comment-highlights episodes |
 
 ## Text Format

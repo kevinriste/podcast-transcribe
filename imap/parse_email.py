@@ -5,14 +5,10 @@ import os
 import pathlib
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, TypedDict
+from typing import TypedDict
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
-if TYPE_CHECKING:
-    from yt_dlp import _Params  # pyright: ignore[reportPrivateUsage]
-
 import yaml
-import yt_dlp
 from bs4 import BeautifulSoup
 from imap_tools.consts import MailMessageFlags
 from imap_tools.mailbox import MailBox
@@ -22,11 +18,10 @@ from playwright.sync_api import sync_playwright
 from podcast_shared import (
     BLOCKQUOTE_MARKER,
     BODY_FORMAT_HTML,
-    apply_id3_tags,
-    generate_summary,
     send_gotify_notification,
     store_intake_html,
 )
+from podcast_shared.youtube import download_youtube_audio
 from trafilatura import bare_extraction, extract
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -512,38 +507,7 @@ def main() -> None:
                 elif subject_for_filter_lower == "youtube":
                     email_text_raw = msg.text
                     youtube_url = re.sub(r"[^\S]+", "", email_text_raw)
-                    logging.info("fetching youtube audio: %s", youtube_url)
-                    ydl_opts: _Params = {
-                        "format": "bestaudio[protocol!=m3u8][protocol!=m3u8_native]/bestaudio/best",
-                        "extractor_args": {"youtube": {"player_client": ["android"]}},
-                        "fragment_retries": 10,
-                        "retries": 5,
-                        "postprocessors": [
-                            {
-                                "key": "FFmpegExtractAudio",
-                                "preferredcodec": "mp3",
-                                "preferredquality": "192",
-                            },
-                        ],
-                        "outtmpl": "../dropcaster-docker/audio/%(uploader)s- %(title)s.%(ext)s",
-                    }
-                    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                        info = ydl.extract_info(youtube_url, download=True)
-                        base_filename: str = str(ydl.prepare_filename(info))
-                        mp3_filename = str(pathlib.Path(base_filename).with_suffix(".mp3"))
-                        info_dict: dict[str, object] = dict(info) if info else {}
-                        video_title: str = str(info_dict.get("title") or "YouTube Video")
-                        video_url: str = str(info_dict.get("webpage_url") or youtube_url)
-                        video_description: str = str(info_dict.get("description") or "")
-                        summary = generate_summary(video_description, video_title)
-                        description_body = summary or "Summary unavailable."
-                        description = f'{video_title}<br/><br/>{description_body}<br/><br/>Source: <a href="{video_url}">{video_url}</a>'
-                        if pathlib.Path(mp3_filename).exists():
-                            apply_id3_tags(
-                                mp3_filename, title=video_title, description=description, source_url=video_url, v1=1
-                            )
-                        else:
-                            logging.error("Expected MP3 not found: %s", mp3_filename)
+                    _ = download_youtube_audio(youtube_url, "../dropcaster-docker/audio")
                 else:
                     email_text_raw = msg.text
                     url_text_compact = re.sub(r"[^\S]+", "", email_text_raw)

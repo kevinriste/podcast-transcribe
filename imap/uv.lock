@@ -832,6 +832,7 @@ dependencies = [
     { name = "openai" },
     { name = "pydub" },
     { name = "requests" },
+    { name = "yt-dlp" },
 ]
 
 [package.metadata]
@@ -843,6 +844,7 @@ requires-dist = [
     { name = "openai", specifier = ">=1.60.0" },
     { name = "pydub", specifier = ">=0.25.1" },
     { name = "requests", specifier = ">=2.32.3" },
+    { name = "yt-dlp", specifier = ">=2025.10.14" },
 ]
 
 [package.metadata.requires-dev]
