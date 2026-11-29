@@ -699,6 +699,7 @@ dependencies = [
     { name = "mutagen" },
     { name = "openai" },
     { name = "requests" },
+    { name = "yt-dlp" },
 ]
 
 [package.metadata]
@@ -708,6 +709,7 @@ requires-dist = [
     { name = "mutagen", specifier = ">=1.47.0" },
     { name = "openai", specifier = ">=1.60.0" },
     { name = "requests", specifier = ">=2.32.3" },
+    { name = "yt-dlp", specifier = ">=2025.10.14" },
 ]
 
 [package.metadata.requires-dev]

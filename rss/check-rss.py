@@ -6,6 +6,7 @@ import re
 import shutil
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import TypedDict
 
 import feedparser  # pyright: ignore[reportMissingTypeStubs]
@@ -17,7 +18,16 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 from podcast_shared import send_gotify_notification, store_intake_html
+from podcast_shared.youtube import (
+    download_youtube_audio,
+    fetch_video_entry,
+    list_playlist,
+    video_guid,
+    video_id_from_guid,
+)
 from trafilatura import bare_extraction, extract
+
+from feed_filter import compile_include_pattern, entry_is_included
 
 enable_diagnosis = False
 
@@ -26,6 +36,7 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 output_folder = "../prepare-text/text-input-raw"
 feeds_file = "feeds.yaml"
 poll_state_dir = "./feed-poll-state"
+youtube_audio_dir = "../dropcaster-docker/audio"
 DEFAULT_SCRAPER_URL = "http://localhost:3002/fetch"
 
 
@@ -38,6 +49,10 @@ class FeedConfig:
       - ``description``: use the entry summary/description (e.g. podcast feeds).
       - ``full_scraper``: fetch the full article via the authenticated scraper,
         verified by ``check_phrases``.
+      - ``youtube``: a YouTube channel/playlist feed; each new video's audio is
+        downloaded straight into the podcast feed (no TTS).
+    ``include_pattern`` (optional regex, case-insensitive) keeps only entries whose
+    title or description matches; the others are skipped and marked as seen.
     ``seed_backfill`` seeds the most-recent GUID N entries back on the first run
     (0 disables), useful to avoid re-reading a long backlog on a new feed.
     ``poll_interval_hours`` throttles how often the feed is fetched (0 = every
@@ -49,6 +64,7 @@ class FeedConfig:
     check_phrases: tuple[str, ...] = ()
     seed_backfill: int = 0
     poll_interval_hours: float = 0.0
+    include_pattern: re.Pattern[str] | None = None
 
 
 class FeedEntry(TypedDict, total=False):
@@ -59,6 +75,7 @@ class FeedEntry(TypedDict, total=False):
     check_phrases: list[str]
     seed_backfill: int
     poll_interval_hours: float
+    include_pattern: str
 
 
 class FeedsConfig(TypedDict, total=False):
@@ -85,6 +102,7 @@ def load_feeds() -> tuple[str, list[FeedConfig]]:
             check_phrases=tuple(entry.get("check_phrases", [])),
             seed_backfill=entry.get("seed_backfill", 0),
             poll_interval_hours=entry.get("poll_interval_hours", 0.0),
+            include_pattern=compile_include_pattern(entry.get("include_pattern")),
         )
         for entry in config.get("feeds", [])
     ]
@@ -262,9 +280,19 @@ def main() -> None:
                 continue
             record_poll(clean_feed_name, now)
 
-            parsed_feed: object = feedparser.parse(feed.url)  # pyright: ignore[reportUnknownMemberType]
-            feed_meta: object = getattr(parsed_feed, "feed", None)
-            feed_entries: list[object] = list(getattr(parsed_feed, "entries", []))
+            parsed_feed: object
+            feed_meta: object
+            feed_entries: list[object]
+            if feed.mode == "youtube":
+                # yt-dlp lists the playlist itself; YouTube's feeds/videos.xml goes down for stretches.
+                playlist_title, video_ids = list_playlist(feed.url)
+                parsed_feed = {"title": playlist_title, "video_ids": video_ids}
+                feed_meta = SimpleNamespace(title=playlist_title)
+                feed_entries = [SimpleNamespace(id=video_guid(video_id)) for video_id in video_ids]
+            else:
+                parsed_feed = feedparser.parse(feed.url)  # pyright: ignore[reportUnknownMemberType]
+                feed_meta = getattr(parsed_feed, "feed", None)
+                feed_entries = list(getattr(parsed_feed, "entries", []))
             if bool(getattr(parsed_feed, "bozo", False)):
                 bozo_exc: object = getattr(parsed_feed, "bozo_exception", None)
                 logging.warning("Feed %s has parsing issues: %s", feed.url, bozo_exc)
@@ -344,6 +372,12 @@ def main() -> None:
 
             # Get list of RSS items that haven't been processed, process them from oldest to newest
             feed_entries_before_most_recently_processed = feed_entries[:most_recent_guid_index][::-1]
+            if feed.mode == "youtube":
+                # The listing has IDs only; read title, date and description for the new videos.
+                feed_entries_before_most_recently_processed = [
+                    fetch_video_entry(video_id_from_guid(str(getattr(entry, "id", ""))))
+                    for entry in feed_entries_before_most_recently_processed
+                ]
 
             if len(feed_entries_before_most_recently_processed) > 0:
                 logging.info(
@@ -353,10 +387,37 @@ def main() -> None:
                 )
 
             for parsed_feed_entry in feed_entries_before_most_recently_processed:
+                entry_id: str = str(getattr(parsed_feed_entry, "id", ""))
                 published: str = str(getattr(parsed_feed_entry, "published", ""))
                 raw_date = parser.parse(published)
-                date_stamp = raw_date.strftime("%Y%m%d-%H%M%S-%f")[0:15]
                 entry_title_raw: str = str(getattr(parsed_feed_entry, "title", ""))
+
+                if not entry_is_included(feed.include_pattern, parsed_feed_entry):
+                    logging.info("Skipping %s; does not match include_pattern", entry_title_raw)
+                    pathlib.Path(guid_dir).mkdir(parents=True, exist_ok=True)
+                    _ = pathlib.Path(guid_filename).write_text(entry_id, encoding="utf-8")
+                    continue
+
+                if feed.mode == "youtube":
+                    video_url = get_entry_link(parsed_feed_entry)
+                    try:
+                        mp3_path = download_youtube_audio(video_url, youtube_audio_dir, pub_date=raw_date)
+                        failure = None if mp3_path is not None else "yt-dlp finished without producing an MP3"
+                    except Exception as exc:
+                        logging.exception("YouTube download failed for %s", video_url)
+                        failure = str(exc)
+                    if failure is not None:
+                        # Keep the GUID unadvanced so the next run retries this video.
+                        send_gotify_notification(
+                            "RSS YouTube download failed",
+                            f"{feed_title_raw}: {entry_title_raw}\n{video_url}\n\n{failure}",
+                        )
+                        break
+                    pathlib.Path(guid_dir).mkdir(parents=True, exist_ok=True)
+                    _ = pathlib.Path(guid_filename).write_text(entry_id, encoding="utf-8")
+                    continue
+
+                date_stamp = raw_date.strftime("%Y%m%d-%H%M%S-%f")[0:15]
                 entry_title_for_filename = re.sub(r"[^A-Za-z0-9 ]+", "", entry_title_raw)
                 output_filename = (
                     f"{output_folder}/{date_stamp}-{feed_prefix_for_filename}{entry_title_for_filename}.txt"
@@ -391,7 +452,6 @@ def main() -> None:
                         content_text = soup.get_text()
                     else:
                         content_text = str(getattr(parsed_feed_entry, "summary", "") or "")
-                entry_id: str = str(getattr(parsed_feed_entry, "id", ""))
                 metadata_lines = [
                     f"META_FROM: {feed_title_raw}",
                     f"META_TITLE: {meta_title}",

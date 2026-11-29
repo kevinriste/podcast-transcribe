@@ -97,12 +97,13 @@ Fetches unseen Gmail messages. Three intake modes based on email subject:
   - HTML-body sources (Substack, Beehiiv, custom sources with `use_html_body`) write the email's HTML as the raw body with `META_BODY_FORMAT: html`; prepare-text's HTML stage turns it into text (see section 4). An email with no HTML part, or a source without `use_html_body`, writes its plain text instead. Emails are marked seen once written.
   - Publisher-specific link extraction and scraping rules are configured in `imap/sources.yaml` (`sources.example.yaml`).
 - **`link`**: Fetches full article via Playwright + trafilatura. URLs matching configured authenticated domains route to the authenticated scraper (`http://localhost:3002/fetch`), others to the general scraper (`http://localhost:3001/fetch`).
-- **`youtube`**: Downloads audio directly via `yt-dlp` using non-HLS audio format and Android player client (`bestaudio[protocol!=m3u8][protocol!=m3u8_native]/bestaudio/best`, `{"youtube": {"player_client": ["android"]}}`). Writes ID3 tags directly, bypassing the TTS pipeline.
+- **`youtube`**: Downloads audio directly via `yt-dlp` (`shared/podcast_shared/youtube.py`, also used by the rss `youtube` mode) using non-HLS audio format and Android player client (`bestaudio[protocol!=m3u8][protocol!=m3u8_native]/bestaudio/best`, `{"youtube": {"player_client": ["android"]}}`). Writes ID3 tags directly, bypassing the TTS pipeline.
 - Prepends `META_` headers and writes raw text files to `prepare-text/text-input-raw/`.
 
 ### 2. `rss/check-rss.py` (Intake)
 Polls feeds configured in `rss/feeds.yaml` (`feeds.example.yaml`).
-- Modes: `content` (parses `entry.content`), `description` (uses entry summary for podcast-like feeds), or `full_scraper` (fetches full article via local authenticated scraper, verified by per-feed check phrases; on failure sends Gotify alert and keeps GUID for retry).
+- Modes: `content` (parses `entry.content`), `description` (uses entry summary for podcast-like feeds), `full_scraper` (fetches full article via local authenticated scraper, verified by per-feed check phrases; on failure sends Gotify alert and keeps GUID for retry), or `youtube` (a YouTube playlist/channel feed, `https://www.youtube.com/feeds/videos.xml?playlist_id=…`; each new video's audio goes straight into the topical feed via `podcast_shared.youtube.download_youtube_audio`, the same download as the imap `youtube` intake, dated by the video's publish time; on failure sends Gotify alert and keeps GUID for retry). YouTube feeds list only the latest 15 videos.
+- `include_pattern` (optional, any mode; `rss/feed_filter.py`): a case-insensitive regex searched in each entry's title and summary. Non-matching entries are skipped and their GUID recorded as seen.
 - Tracks processed GUIDs in `rss/feed-guids/<FeedTitle>.txt`.
 - Writes text files with `META_` headers to `prepare-text/text-input-raw/`.
 
