@@ -85,10 +85,11 @@ PRICES_PER_1M_CHARS = {
 }
 # Audio tokens per character of input text. Default measured 2026-11-29 from the one real Gemini batch episode in
 # text-to-speech/stats (gemini-3.1-flash-tts-preview: 25,909 chars of cleaned text -> 36,563 audio tokens = 1.41).
-# Gemini emits a fixed 25 audio tokens per second of speech, so every Gemini preview is also a measurement: the
+# Google documents 25 audio tokens per second, but usage_metadata in discover_voices.py --probe (2026-11-29) billed
+# 27-30 per second on every model, so 28 is used. Every Gemini preview is also a measurement: the
 # Voice Studio records (chars, seconds) per model and tokens_per_char() prefers that once there is enough of it.
 AUDIO_TOKENS_PER_CHAR = 1.41
-GEMINI_AUDIO_TOKENS_PER_SECOND = 25
+GEMINI_AUDIO_TOKENS_PER_SECOND = 28
 MIN_SAMPLE_CHARS = 2000
 _gemini_samples: dict[str, tuple[int, float]] = {}  # model -> (chars, audio seconds), summed
 

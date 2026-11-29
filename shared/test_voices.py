@@ -167,9 +167,10 @@ def test_observed_gemini_ratio() -> None:
     voices.record_gemini_sample(model, 1000, 60.0)
     assert voices.tokens_per_char(model) == voices.AUDIO_TOKENS_PER_CHAR
     voices.record_gemini_sample(model, 1000, 60.0)
-    assert abs(voices.tokens_per_char(model) - 1.5) < 1e-9  # 120 s * 25 / 2000 chars
+    expected = 120 * voices.GEMINI_AUDIO_TOKENS_PER_SECOND / 2000
+    assert abs(voices.tokens_per_char(model) - expected) < 1e-9
     voices.record_gemini_sample(model, 0, 10.0)  # ignored
-    assert abs(voices.tokens_per_char(model) - 1.5) < 1e-9
+    assert abs(voices.tokens_per_char(model) - expected) < 1e-9
 
 
 def test_gemini_38_prices() -> None:
