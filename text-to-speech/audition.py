@@ -1,4 +1,4 @@
-"""Render one text file with a chosen Gemini TTS model + voice into the podcast feed.
+"""Render one text file with a chosen voice into the podcast feed.
 
 An on-demand audition tool: synthesizes synchronously (standard pricing, ~2x
 batch — pennies for a single article) so the result is immediate, and annotates
@@ -14,9 +14,10 @@ import argparse
 import logging
 import pathlib
 
-from podcast_shared import split_intro, split_metadata
-from podcast_shared.voices import synthesize_gemini_sync
+from podcast_shared import VoiceSetting, split_intro, split_metadata
+from podcast_shared.voices import parse_voice, synthesize, tier_of
 
+from multivoice import strip_markers
 from text_to_speech import (
     GEMINI_TTS_MODELS,
     finalize_episode,
@@ -27,38 +28,48 @@ from text_to_speech import (
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
 
-def main() -> None:
-    """Parse arguments, synthesize the file, and publish the annotated episode.
+def audition_file(path: pathlib.Path, s: VoiceSetting) -> pathlib.Path:
+    """Render and publish an annotated full episode.
+
+    Returns:
+        The published MP3 path.
 
     Raises:
-        SystemExit: If the input file has no content after its metadata header.
+        ValueError: If the text file has no spoken content.
 
     """
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    _ = parser.add_argument("input_file", help="text file with META_ headers (e.g. from text-input-cleaned-archive)")
-    _ = parser.add_argument("--engine", choices=sorted(GEMINI_TTS_MODELS), default="gemini-3.1-flash")
-    _ = parser.add_argument("--voice", default="Callirrhoe", help="Gemini prebuilt voice name")
-    _ = parser.add_argument("--style-prompt", default="", help="optional director's note prepended to each chunk")
-    args = parser.parse_args()
-    input_file = str(args.input_file)  # pyright: ignore[reportAny]
-    engine = str(args.engine)  # pyright: ignore[reportAny]
-    voice = str(args.voice)  # pyright: ignore[reportAny]
-    style_prompt = str(args.style_prompt)  # pyright: ignore[reportAny]
-
-    input_path = pathlib.Path(input_file)
-    metadata, content_text = split_metadata(input_path.read_text(encoding="utf-8"))
+    metadata, content_text = split_metadata(path.read_text(encoding="utf-8"))
     if not content_text:
-        msg = f"{input_path.name} has no content"
-        raise SystemExit(msg)
-    intro, body = split_intro(content_text)
-    model = GEMINI_TTS_MODELS[engine]
+        msg = f"{path.name} has no content"
+        raise ValueError(msg)
+    raw_intro, raw_body = split_intro(content_text)
+    intro, body = strip_markers(raw_intro), strip_markers(raw_body)
     segments = with_listening_time(
-        synthesize_gemini_sync(intro, model, voice, style_prompt),
-        synthesize_gemini_sync(body, model, voice, style_prompt),
-        lambda phrase: join_segments(synthesize_gemini_sync(phrase, model, voice, style_prompt)),
+        synthesize(intro, s),
+        synthesize(body, s),
+        lambda phrase: join_segments(synthesize(phrase, s)),
     )
     clean_content = "\n\n".join(part for part in (intro, body) if part)
-    finalize_episode(input_path.stem, metadata, clean_content, segments, annotation=f"{engine} {voice}")
+    voice_name, _ = parse_voice(s.voice)
+    return finalize_episode(path.stem, metadata, clean_content, segments, annotation=f"{tier_of(s.voice)} {voice_name}")
+
+
+def main() -> None:
+    """Parse arguments, synthesize the file, and publish the annotated episode."""
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    _ = parser.add_argument("input_file", help="text file with META_ headers (e.g. from text-input-cleaned-archive)")
+    _ = parser.add_argument("--engine", choices=sorted(GEMINI_TTS_MODELS), help="legacy Gemini engine alias")
+    _ = parser.add_argument("--voice", default="Callirrhoe", help="classic voice id or Gemini model:speaker id")
+    _ = parser.add_argument("--style-prompt", default="", help="optional director's note prepended to each chunk")
+    _ = parser.add_argument("--speed", type=float, default=1.0, help="classic speaking rate, 0.25 to 4.0")
+    args = parser.parse_args()
+    input_file = str(args.input_file)  # pyright: ignore[reportAny]
+    engine = str(args.engine) if args.engine is not None else "gemini-3.1-flash"  # pyright: ignore[reportAny]
+    voice = str(args.voice)  # pyright: ignore[reportAny]
+    style_prompt = str(args.style_prompt)  # pyright: ignore[reportAny]
+    speed = float(args.speed)  # pyright: ignore[reportAny]
+    voice_id = voice if ":" in voice or tier_of(voice) != "other" else f"{GEMINI_TTS_MODELS[engine]}:{voice}"
+    _ = audition_file(pathlib.Path(input_file), VoiceSetting(voice_id, style_prompt, speed))
 
 
 if __name__ == "__main__":

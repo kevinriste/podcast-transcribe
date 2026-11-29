@@ -754,7 +754,7 @@ def _collect_batch_job(client: genai.Client, pending_dir: pathlib.Path, state_pa
             f"{name}: job {job_name} ended in state {job.state}; falling back to Wavenet.",
         )
         segments = synthesize_wavenet_episode(intro, body)
-    finalize_episode(name, metadata, clean_content, segments)
+    _ = finalize_episode(name, metadata, clean_content, segments)
     held_txt.unlink()
     state_path.unlink()
 
@@ -887,7 +887,7 @@ def finalize_episode(
     segments: list[AudioSegment],
     annotation: str = "",
     summary_override: str = "",
-) -> None:
+) -> pathlib.Path:
     """Stitch audio segments into the final MP3, generate the summary, and write ID3 tags.
 
     An annotation (e.g. "gemini-3.1-flash Callirrhoe") is appended to the output
@@ -897,6 +897,9 @@ def finalize_episode(
 
     Raises:
         ValueError: If there are no audio segments to stitch.
+
+    Returns:
+        The published MP3 path.
 
     """
     meta_from = metadata.get("from", "").strip()
@@ -958,6 +961,7 @@ def finalize_episode(
     except BaseException:
         partial_path.unlink(missing_ok=True)
         raise
+    return pathlib.Path(output_filename)
 
 
 def _tag_and_date(
@@ -1029,7 +1033,7 @@ def text_to_speech(incoming_filename: str | pathlib.Path, rules: list[NarratorRu
                 lambda phrase: join_segments(render_comment([(phrase, "NARRATOR")])),
                 PAUSE_MS,
             )
-            finalize_episode(name, metadata, content_text, segments, summary_override=article_summary)
+            _ = finalize_episode(name, metadata, content_text, segments, summary_override=article_summary)
         incoming_path.unlink()
         return
     rule = resolve_narrator(metadata, rules)
@@ -1077,7 +1081,7 @@ def text_to_speech(incoming_filename: str | pathlib.Path, rules: list[NarratorRu
                 lambda phrase: join_segments(narrate(phrase)),
                 PAUSE_MS,
             )
-            finalize_episode(name, metadata, clean_content, segments)
+            _ = finalize_episode(name, metadata, clean_content, segments)
             incoming_path.unlink()
             return
         logging.error("No audio for multi-voice article %s; falling back to single voice", incoming_path.name)
@@ -1094,7 +1098,7 @@ def text_to_speech(incoming_filename: str | pathlib.Path, rules: list[NarratorRu
         )
     else:
         segments = synthesize_wavenet_episode(intro, body)
-    finalize_episode(name, metadata, clean_content, segments)
+    _ = finalize_episode(name, metadata, clean_content, segments)
     logging.info("Removing original text file")
     incoming_path.unlink()
 

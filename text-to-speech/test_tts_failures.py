@@ -346,7 +346,7 @@ def test_failed_tagging_leaves_no_episode_behind() -> None:
             _ = stack.enter_context(patch.object(tts, "generate_summary", summary))
             _ = stack.enter_context(patch.object(tts, "apply_id3_tags", broken_tags))
             try:
-                tts.finalize_episode("20260924-120000-Example Letter- Title", meta, "Body.", segments)
+                _ = tts.finalize_episode("20260924-120000-Example Letter- Title", meta, "Body.", segments)
             except OSError:
                 pass
             else:
@@ -358,7 +358,7 @@ def test_failed_tagging_leaves_no_episode_behind() -> None:
         with ExitStack() as stack:
             _ = stack.enter_context(patch.object(tts, "resolve_feed_dir", feed_dir))
             _ = stack.enter_context(patch.object(tts, "generate_summary", summary))
-            tts.finalize_episode("20260924-120000-Example Letter- Title", meta, "Body.", segments)
+            _ = tts.finalize_episode("20260924-120000-Example Letter- Title", meta, "Body.", segments)
         files = list(feed.iterdir())
         if len(files) != 1 or files[0].suffix != ".mp3":
             _fail(f"expected one .mp3, got {files!r}")

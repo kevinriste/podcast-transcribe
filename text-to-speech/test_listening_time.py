@@ -169,7 +169,7 @@ def check_description_quotes_the_listening_time() -> None:
         _ = stack.enter_context(patch.object(tts, "generate_summary", summary))
         _ = stack.enter_context(patch.object(tts, "apply_id3_tags", capture_tags))
         segments = [AudioSegment.silent(duration=150_000)]
-        tts.finalize_episode("20260924-120000-Blog- Title", {"from": "Blog", "title": "Title"}, "Body.", segments)
+        _ = tts.finalize_episode("20260924-120000-Blog- Title", {"from": "Blog", "title": "Title"}, "Body.", segments)
     _require(
         described[0].startswith("Listening time: 1 minute, 40 seconds.<br/><br/>Summary."),
         f"description lacks the listening time: {described!r}",
