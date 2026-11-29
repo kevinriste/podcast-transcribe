@@ -2,14 +2,118 @@
 
 # ruff: noqa: S101
 
+import base64
+from math import isclose
+from unittest.mock import patch
+
+from google.genai.interactions import Interaction
+from pydub import AudioSegment
+
 from podcast_shared.voices import (
     PRICES_PER_1M_CHARS,
     VoiceSetting,
     clean_custom_style,
     estimate_cost_usd,
+    synthesize,
     tier_of,
     validate_setting,
 )
+
+
+class FakeTts:
+    """Record Google TTS requests without making network calls."""
+
+    def __init__(self) -> None:
+        """Start with no requests."""
+        self.requests: list[dict[str, object]] = []
+
+    def synthesize_speech(self, *, request: dict[str, object], retry: object, timeout: float) -> object:
+        """Record a request and return a small fake MP3 payload.
+
+        Returns:
+            A fake response with audio bytes.
+
+        """
+        _ = (retry, timeout)
+        self.requests.append(request)
+        return type("Response", (), {"audio_content": b"ID3"})()
+
+
+def test_classic_request() -> None:
+    """Pass the selected voice, locale and rate to Cloud TTS."""
+    fake = FakeTts()
+    with patch.object(AudioSegment, "from_mp3", return_value=AudioSegment.silent(duration=10)):
+        _ = synthesize("Hello.", VoiceSetting("en-GB-Neural2-A", speed=1.25), tts_client=fake)
+    assert len(fake.requests) == 1
+    request = fake.requests[0]
+    assert getattr(request["voice"], "name", None) == "en-GB-Neural2-A"
+    assert getattr(request["voice"], "language_code", None) == "en-GB"
+    rate = getattr(request["audio_config"], "speaking_rate", None)
+    assert isinstance(rate, float)
+    assert isclose(rate, 1.25)
+
+
+def test_long_text_chunks() -> None:
+    """Keep classic request text within the 5,000 byte Cloud TTS limit."""
+    fake = FakeTts()
+    with patch.object(AudioSegment, "from_mp3", return_value=AudioSegment.silent(duration=10)):
+        _ = synthesize("A sentence. " * 1000, VoiceSetting("en-US-Wavenet-F"), tts_client=fake)
+    assert len(fake.requests) > 1
+    texts = [getattr(request.get("input"), "text", None) for request in fake.requests]
+    assert all(isinstance(value, str) and len(value.encode()) <= 5000 for value in texts)
+
+
+class FakeInteractions:
+    """Record Gemini requests and return a complete fake interaction."""
+
+    def __init__(self) -> None:
+        """Start with no calls."""
+        self.calls: list[tuple[str, str]] = []
+
+    def create(
+        self,
+        *,
+        model: str,
+        input: str,  # noqa: A002
+        response_modalities: list[str],
+        generation_config: dict[str, object],
+        store: bool,
+    ) -> object:
+        """Return one frame of fake PCM.
+
+        Returns:
+            A complete interaction with audio.
+
+        """
+        _ = (response_modalities, generation_config, store)
+        self.calls.append((model, input))
+        return Interaction.model_validate(
+            {"status": "completed", "output_audio": {"data": base64.b64encode(b"\0\0").decode()}}
+        )
+
+
+class FakeGemini:
+    """Provide fake interactions to the synthesis path."""
+
+    def __init__(self) -> None:
+        """Create a fake interaction surface."""
+        self._interactions: FakeInteractions = FakeInteractions()
+
+    @property
+    def interactions(self) -> FakeInteractions:
+        """Return the recording interaction surface."""
+        return self._interactions
+
+
+def test_gemini_prepends_style() -> None:
+    """Pass model and director's note before the spoken text."""
+    fake = FakeGemini()
+    _ = synthesize(
+        "Hello.",
+        VoiceSetting("gemini-3.1-flash-tts-preview:Kore", style_prompt="calm, warm and unhurried"),
+        gemini_client=fake,
+    )
+    assert fake.interactions.calls == [("gemini-3.1-flash-tts-preview", "calm, warm and unhurried\n\nHello.")]
 
 
 def test_voice_catalog() -> None:
@@ -33,3 +137,6 @@ def test_validation_and_cost() -> None:
 if __name__ == "__main__":
     test_voice_catalog()
     test_validation_and_cost()
+    test_classic_request()
+    test_long_text_chunks()
+    test_gemini_prepends_style()

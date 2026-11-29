@@ -11,69 +11,20 @@ Usage (from text-to-speech/):
 """
 
 import argparse
-import base64
 import logging
 import pathlib
 
-from google.genai.interactions import Interaction
-from podcast_shared import get_gemini_client, split_intro, split_metadata
-from pydub import AudioSegment
+from podcast_shared import split_intro, split_metadata
+from podcast_shared.voices import synthesize_gemini_sync
 
 from text_to_speech import (
-    GEMINI_MAX_STEP_BYTES,
-    GEMINI_MIN_STEP_BYTES,
-    GEMINI_PCM_FRAME_RATE,
-    GEMINI_PCM_SAMPLE_WIDTH,
     GEMINI_TTS_MODELS,
-    chunk_text,
     finalize_episode,
     join_segments,
     with_listening_time,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-
-
-def synthesize_gemini_sync(content_text: str, model: str, voice: str, style_prompt: str) -> list[AudioSegment]:
-    """Synthesize text via synchronous (non-batch) Gemini TTS calls.
-
-    Returns:
-        One audio segment per chunk, in order.
-
-    Raises:
-        RuntimeError: If a response comes back without audio data.
-        TypeError: If the API streams the response instead of returning it whole.
-
-    """
-    client = get_gemini_client()
-    chunks = chunk_text(content_text, GEMINI_MIN_STEP_BYTES, GEMINI_MAX_STEP_BYTES)
-    segments: list[AudioSegment] = []
-    for counter, chunk in enumerate(chunks, start=1):
-        logging.info("Synthesizing chunk %d of %d via %s", counter, len(chunks), model)
-        interaction = client.interactions.create(
-            model=model,
-            input=f"{style_prompt}\n\n{chunk}" if style_prompt else chunk,
-            response_modalities=["audio"],
-            generation_config={"speech_config": [{"voice": voice}]},
-            store=False,
-        )
-        if not isinstance(interaction, Interaction):
-            msg = f"Chunk {counter}: expected a complete interaction, got a stream"
-            raise TypeError(msg)
-        audio = interaction.output_audio
-        data = base64.b64decode(audio.data) if audio is not None and audio.data else None
-        if not data:
-            msg = f"Chunk {counter}: no audio data in response"
-            raise RuntimeError(msg)
-        segments.append(
-            AudioSegment(
-                data=data,
-                sample_width=GEMINI_PCM_SAMPLE_WIDTH,
-                frame_rate=GEMINI_PCM_FRAME_RATE,
-                channels=1,
-            )
-        )
-    return segments
 
 
 def main() -> None:

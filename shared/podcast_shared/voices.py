@@ -1,10 +1,20 @@
 """Voice ids, settings, and list-price estimates for podcast narration."""
 
+import base64
+import io
+import os
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from math import isclose
 from typing import Protocol
+
+from google import genai
+from google.api_core import retry
+from google.api_core.exceptions import DeadlineExceeded, InternalServerError, ServiceUnavailable, TooManyRequests
+from google.cloud import texttospeech
+from google.genai.interactions import Interaction
+from pydub import AudioSegment
 
 CLASSIC_TIERS = ("standard", "wavenet", "neural2", "studio", "chirp-hd", "chirp3-hd")
 GEMINI_MODELS = {
@@ -76,6 +86,14 @@ _GEMINI_AUDIO_PRICE = {
 }
 _CLASSIC = re.compile(r"^([a-z]{2,3})-([A-Za-z0-9]{2,4})-(.+)$")
 _TIERS = ("chirp3-hd", "chirp-hd", "standard", "wavenet", "neural2", "studio", "polyglot")
+TTS_RETRY = retry.Retry(
+    predicate=retry.if_exception_type(ServiceUnavailable, InternalServerError, DeadlineExceeded, TooManyRequests),
+    initial=2.0,
+    maximum=30.0,
+    multiplier=2.0,
+    timeout=300.0,
+)
+TTS_TIMEOUT = 300.0
 
 
 @dataclass(slots=True)
@@ -216,3 +234,186 @@ def estimate_cost_usd(s: VoiceSetting, chars: int, *, batch: bool) -> float:
     if tier in PRICES_PER_1M_CHARS:
         return max(0, chars) / 1_000_000 * PRICES_PER_1M_CHARS[tier]
     return gemini_cost_usd(tier, chars, batch=batch)
+
+
+def chunk_text(content_text: str, min_step_bytes: int, max_step_bytes: int) -> list[str]:
+    """Break text at sentence boundaries within a byte limit.
+
+    Returns:
+        Ordered chunks, each no larger than ``max_step_bytes``.
+
+    """
+    chunks: list[str] = []
+    pos = 0
+    while pos < len(content_text):
+        remaining = content_text[pos:]
+        if len(remaining.encode()) <= max_step_bytes:
+            chunks.append(remaining)
+            break
+        max_chunk = remaining.encode()[:max_step_bytes].decode(errors="ignore")
+        min_chars = len(remaining.encode()[:min_step_bytes].decode(errors="ignore"))
+        match = re.search(r"(\r\n|\r|\n|\.)+\s+", max_chunk[min_chars:])
+        end = min_chars + match.end() if match else len(max_chunk)
+        chunks.append(remaining[:end])
+        pos += end
+    return chunks
+
+
+class TtsClientLike(Protocol):
+    """Small Cloud TTS request surface for offline tests."""
+
+    def synthesize_speech(self, *, request: dict[str, object], retry: object, timeout: float) -> object:
+        """Synthesize a single chunk."""
+        ...
+
+
+class _GoogleTtsAdapter:
+    def __init__(self) -> None:
+        self.client: texttospeech.TextToSpeechClient = texttospeech.TextToSpeechClient()
+
+    def synthesize_speech(self, *, request: dict[str, object], retry: object, timeout: float) -> object:
+        return self.client.synthesize_speech(request=request, retry=retry, timeout=timeout)  # pyright: ignore[reportUnknownMemberType]
+
+
+class GeminiInteractionsLike(Protocol):
+    """Small Gemini interactions surface for offline tests."""
+
+    def create(
+        self,
+        *,
+        model: str,
+        input: str,  # noqa: A002
+        response_modalities: list[str],
+        generation_config: dict[str, object],
+        store: bool,
+    ) -> object:
+        """Create a synchronous audio interaction."""
+        ...
+
+
+class GeminiClientLike(Protocol):
+    """Small Gemini client surface for offline tests."""
+
+    @property
+    def interactions(self) -> GeminiInteractionsLike:
+        """Interaction API."""
+        ...
+
+
+class _GeminiInteractionsAdapter:
+    def __init__(self) -> None:
+        """Create a client with this program's AI Studio key."""
+        self.client: genai.Client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+
+    def create(
+        self,
+        *,
+        model: str,
+        input: str,  # noqa: A002
+        response_modalities: list[str],
+        generation_config: dict[str, object],
+        store: bool,
+    ) -> object:
+        """Forward a synchronous audio request.
+
+        Returns:
+            The complete interaction.
+
+        """
+        return self.client.interactions.create(
+            model=model,
+            input=input,
+            response_modalities=response_modalities,
+            generation_config=generation_config,
+            store=store,
+        )
+
+
+class _GeminiAdapter:
+    @property
+    def interactions(self) -> GeminiInteractionsLike:
+        """Return a minimal interaction API."""
+        return _GeminiInteractionsAdapter()
+
+
+def synthesize_gemini_sync(
+    content_text: str, model: str, voice: str, style_prompt: str, client: GeminiClientLike | None = None
+) -> list[AudioSegment]:
+    """Synthesize chunks with synchronous AI Studio Gemini interactions.
+
+    Returns:
+        Ordered PCM audio segments.
+
+    Raises:
+        TypeError: If the service streamed instead of returning an interaction.
+        TypeError: If an interaction lacks audio.
+
+    """
+    active = client or _GeminiAdapter()
+    segments: list[AudioSegment] = []
+    for index, chunk in enumerate(chunk_text(content_text, 8000, 12000), start=1):
+        interaction = active.interactions.create(
+            model=model,
+            input=f"{style_prompt}\n\n{chunk}" if style_prompt else chunk,
+            response_modalities=["audio"],
+            generation_config={"speech_config": [{"voice": voice}]},
+            store=False,
+        )
+        if not isinstance(interaction, Interaction):
+            msg = f"Chunk {index}: expected a complete interaction, got a stream"
+            raise TypeError(msg)
+        audio = interaction.output_audio
+        data = base64.b64decode(audio.data) if audio is not None and audio.data else None
+        if not data:
+            msg = f"Chunk {index}: no audio data in response"
+            raise TypeError(msg)
+        segments.append(AudioSegment(data=data, sample_width=2, frame_rate=24000, channels=1))
+    return segments
+
+
+def synthesize(
+    text: str,
+    s: VoiceSetting,
+    *,
+    tts_client: TtsClientLike | None = None,
+    gemini_client: GeminiClientLike | None = None,
+) -> list[AudioSegment]:
+    """Synthesize text with the selected classic or Gemini voice.
+
+    Returns:
+        Ordered audio segments.
+
+    Raises:
+        ValueError: If the setting is invalid.
+        TypeError: If a service response has the wrong shape.
+
+    """
+    errors = validate_setting(s)
+    if errors:
+        raise ValueError("; ".join(errors))
+    voice, model = parse_voice(s.voice)
+    if model is not None:
+        return synthesize_gemini_sync(text, model, voice, s.style_prompt, gemini_client)
+    active = tts_client or _GoogleTtsAdapter()
+    language_code = "-".join(s.voice.split("-")[:2])
+    segments: list[AudioSegment] = []
+    for chunk in chunk_text(text, 3000, 5000):
+        response = active.synthesize_speech(
+            request={
+                "input": texttospeech.SynthesisInput(text=chunk),
+                "voice": texttospeech.VoiceSelectionParams(language_code=language_code, name=s.voice),
+                "audio_config": texttospeech.AudioConfig(
+                    audio_encoding=texttospeech.AudioEncoding.MP3,
+                    effects_profile_id=["headphone-class-device"],
+                    speaking_rate=s.speed,
+                ),
+            },
+            retry=TTS_RETRY,
+            timeout=TTS_TIMEOUT,
+        )
+        data = getattr(response, "audio_content", None)
+        if not isinstance(data, bytes):
+            msg = "Cloud TTS response has no audio_content"
+            raise TypeError(msg)
+        segments.append(AudioSegment.from_mp3(io.BytesIO(data)))
+    return segments
