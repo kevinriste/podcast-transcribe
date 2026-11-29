@@ -2,6 +2,7 @@
 
 # ruff: file-ignore[assert]
 
+import json
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
@@ -90,8 +91,26 @@ def test_full_render_single_flight() -> None:
             release.set()
 
 
+def test_gemini_preview_records_token_sample() -> None:
+    """A Gemini preview persists (chars, seconds) and a fresh load feeds the shared ratio."""
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        post = _post(root, "Example. First.\n\nHello world.")
+        model = "gemini-3.1-flash-tts-preview"
+
+        def fake_synth(text: str, setting: VoiceSetting) -> list[AudioSegment]:
+            _ = (text, setting)
+            return [AudioSegment.silent(duration=2000)]
+
+        preview = render.render_preview(post, VoiceSetting(f"{model}:Kore"), root / "cache", synth=fake_synth)
+        saved = json.loads((root / "cache" / render.SAMPLES_FILE).read_text(encoding="utf-8"))  # pyright: ignore[reportAny]
+        assert saved[model]["chars"] >= preview.chars  # earlier loads in this process may add to it
+        assert saved[model]["seconds"] >= 2.0
+
+
 if __name__ == "__main__":
     test_preview_text_cuts_at_sentence()
     test_preview_cache_hit_skips_synthesis()
     test_preview_key_changes_with_speed()
     test_full_render_single_flight()
+    test_gemini_preview_records_token_sample()

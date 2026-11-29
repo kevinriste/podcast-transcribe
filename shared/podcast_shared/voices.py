@@ -80,10 +80,47 @@ PRICES_PER_1M_CHARS = {
     "chirp-hd": 30.0,
     "chirp3-hd": 30.0,
 }
-# Audio tokens per character: provisional 1.8 ratio, derived from the pipeline's
-# stats/YYYY-MM-DD.json audio_tokens/audio_seconds and a spoken-text character rate.
-# Stats currently record audio tokens but not source character counts, so this is an estimate.
-AUDIO_TOKENS_PER_CHAR = 1.8
+# Audio tokens per character of input text. Default measured 2026-11-29 from the one real Gemini batch episode in
+# text-to-speech/stats (gemini-3.1-flash-tts-preview: 25,909 chars of cleaned text -> 36,563 audio tokens = 1.41).
+# Gemini emits a fixed 25 audio tokens per second of speech, so every Gemini preview is also a measurement: the
+# Voice Studio records (chars, seconds) per model and tokens_per_char() prefers that once there is enough of it.
+AUDIO_TOKENS_PER_CHAR = 1.41
+GEMINI_AUDIO_TOKENS_PER_SECOND = 25
+MIN_SAMPLE_CHARS = 2000
+_gemini_samples: dict[str, tuple[int, float]] = {}  # model -> (chars, audio seconds), summed
+
+
+def record_gemini_sample(model: str, chars: int, audio_seconds: float) -> None:
+    """Add one Gemini synthesis (input chars, output audio seconds) to the observed ratio for its model."""
+    if chars <= 0 or audio_seconds <= 0:
+        return
+    old_chars, old_seconds = _gemini_samples.get(model, (0, 0.0))
+    _gemini_samples[model] = (old_chars + chars, old_seconds + audio_seconds)
+
+
+def gemini_samples() -> dict[str, tuple[int, float]]:
+    """Copy the observed samples, for persisting.
+
+    Returns:
+        Model id -> (chars, audio seconds).
+
+    """
+    return dict(_gemini_samples)
+
+
+def tokens_per_char(model: str) -> float:
+    """Audio tokens per input char for a model.
+
+    Returns:
+        The observed ratio, or the measured default while fewer than MIN_SAMPLE_CHARS are sampled.
+
+    """
+    chars, seconds = _gemini_samples.get(model, (0, 0.0))
+    if chars < MIN_SAMPLE_CHARS:
+        return AUDIO_TOKENS_PER_CHAR
+    return seconds * GEMINI_AUDIO_TOKENS_PER_SECOND / chars
+
+
 # AI Studio Gemini TTS audio output list price per 1M tokens, 2026-11-29.
 _GEMINI_AUDIO_PRICE = {
     "gemini-2.5-flash-preview-tts": 10.0,
@@ -226,7 +263,7 @@ def gemini_cost_usd(model: str, chars: int, *, batch: bool) -> float:
 
     """
     price = _GEMINI_AUDIO_PRICE.get(model, 20.0)
-    return max(0, chars) / 1_000_000 * AUDIO_TOKENS_PER_CHAR * price * (0.5 if batch else 1.0)
+    return max(0, chars) / 1_000_000 * tokens_per_char(model) * price * (0.5 if batch else 1.0)
 
 
 def estimate_cost_usd(s: VoiceSetting, chars: int, *, batch: bool) -> float:

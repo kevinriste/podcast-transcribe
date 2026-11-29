@@ -28,7 +28,7 @@ from pydantic import BaseModel
 
 from archive_index import Post, Source, find_published, projected_cost, rule_for, scan_sources
 from config_io import SourceSetting, read_settings, save_settings
-from render import job_status, render_preview, start_full_render
+from render import job_status, load_samples, render_preview, start_full_render
 
 app = FastAPI(title="Podcast Voice Studio")
 _voice_cache: tuple[float, dict[str, list[str]]] | None = None
@@ -98,7 +98,9 @@ def _archive() -> pathlib.Path:
 
 
 def _cache() -> pathlib.Path:
-    return pathlib.Path(os.environ.get("VOICE_STUDIO_CACHE", str(_root() / "voice-studio" / "cache")))
+    cache = pathlib.Path(os.environ.get("VOICE_STUDIO_CACHE", str(_root() / "voice-studio" / "cache")))
+    load_samples(cache)
+    return cache
 
 
 def _backups() -> pathlib.Path:
@@ -225,6 +227,7 @@ def sources() -> list[dict[str, object]]:
         The default and all source rows.
 
     """
+    _ = _cache()  # loads observed Gemini token ratios
     now = datetime.now(tz=UTC)
     default, rules = read_settings(_config())
     indexed = _sources()
@@ -284,6 +287,7 @@ def cost(payload: CostInput) -> dict[str, float]:
         Costs in USD.
 
     """
+    _ = _cache()  # loads observed Gemini token ratios
     setting = _validated(payload.setting)
     source = _source(payload.source)
     now = datetime.now(tz=UTC)

@@ -11,6 +11,7 @@ from google.api_core.exceptions import InvalidArgument
 from google.genai.interactions import Interaction
 from pydub import AudioSegment
 
+from podcast_shared import voices
 from podcast_shared.voices import (
     PRICES_PER_1M_CHARS,
     VoiceSetting,
@@ -158,6 +159,18 @@ def test_validation_and_cost() -> None:
     assert estimate_cost_usd(VoiceSetting("en-US-Wavenet-F"), 1_000_000, batch=False) == PRICES_PER_1M_CHARS["wavenet"]
 
 
+def test_observed_gemini_ratio() -> None:
+    """Too few sampled chars keep the measured default; enough samples switch to 25 tokens/s over chars."""
+    model = "gemini-test-ratio-tts"
+    assert voices.tokens_per_char(model) == voices.AUDIO_TOKENS_PER_CHAR
+    voices.record_gemini_sample(model, 1000, 60.0)
+    assert voices.tokens_per_char(model) == voices.AUDIO_TOKENS_PER_CHAR
+    voices.record_gemini_sample(model, 1000, 60.0)
+    assert abs(voices.tokens_per_char(model) - 1.5) < 1e-9  # 120 s * 25 / 2000 chars
+    voices.record_gemini_sample(model, 0, 10.0)  # ignored
+    assert abs(voices.tokens_per_char(model) - 1.5) < 1e-9
+
+
 if __name__ == "__main__":
     test_voice_catalog()
     test_validation_and_cost()
@@ -165,3 +178,4 @@ if __name__ == "__main__":
     test_long_text_chunks()
     test_effects_profile_fallback()
     test_gemini_prepends_style()
+    test_observed_gemini_ratio()

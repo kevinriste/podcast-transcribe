@@ -23,8 +23,9 @@ services:
       VIRTUAL_PORT: "8000"
     user: "${VOICE_STUDIO_UID}:${VOICE_STUDIO_GID}"
     volumes:
-      - ../text-to-speech:${PWD}/text-to-speech:ro
-      - ../text-to-speech/narrators.yaml:${PWD}/text-to-speech/narrators.yaml:rw
+      # The whole directory, writable: saves replace narrators.yaml atomically (rename), which a
+      # single-file bind mount can't take (EBUSY, and the mount would keep the old inode).
+      - ../text-to-speech:${PWD}/text-to-speech:rw
       - ../shared:${PWD}/shared:ro
       - ../prepare-text/text-input-cleaned-archive:${PWD}/prepare-text/text-input-cleaned-archive:ro
       - ../dropcaster-docker/audio:${PWD}/dropcaster-docker/audio:rw

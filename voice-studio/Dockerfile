@@ -14,4 +14,5 @@ COPY voice-studio /app/voice-studio
 WORKDIR /app/voice-studio
 RUN uv sync --frozen --no-dev
 
-CMD ["uv", "run", "--no-sync", "uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
+ENV HOME=/tmp
+CMD [".venv/bin/uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]

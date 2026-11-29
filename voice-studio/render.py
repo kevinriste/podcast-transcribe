@@ -9,7 +9,17 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from podcast_shared import VoiceSetting, estimate_cost_usd, split_intro, split_metadata, synthesize
+from podcast_shared import (
+    VoiceSetting,
+    estimate_cost_usd,
+    gemini_samples,
+    is_json_object,
+    parse_voice,
+    record_gemini_sample,
+    split_intro,
+    split_metadata,
+    synthesize,
+)
 from pydub import AudioSegment
 
 from archive_index import Post
@@ -61,6 +71,41 @@ def _evict(cache_dir: pathlib.Path) -> None:
         total -= size
 
 
+SAMPLES_FILE = "gemini-samples.json"
+_samples_loaded: set[pathlib.Path] = set()
+
+
+def load_samples(cache_dir: pathlib.Path) -> None:
+    """Load persisted Gemini (chars, seconds) samples into the shared ratio once per cache dir."""
+    if cache_dir in _samples_loaded:
+        return
+    _samples_loaded.add(cache_dir)
+    path = cache_dir / SAMPLES_FILE
+    if not path.is_file():
+        return
+    try:
+        raw: object = json.loads(path.read_text(encoding="utf-8"))  # pyright: ignore[reportAny]  (JSON boundary; narrowed below)
+    except (OSError, ValueError):
+        return
+    if not is_json_object(raw):
+        return
+    for model, sample in raw.items():
+        if not is_json_object(sample):
+            continue
+        chars, seconds = sample.get("chars"), sample.get("seconds")
+        if isinstance(chars, int) and isinstance(seconds, (int, float)):
+            record_gemini_sample(model, chars, float(seconds))
+
+
+def _save_samples(cache_dir: pathlib.Path) -> None:
+    path = cache_dir / SAMPLES_FILE
+    temp = cache_dir / f".{SAMPLES_FILE}.tmp"
+    _ = temp.write_text(
+        json.dumps({m: {"chars": c, "seconds": s} for m, (c, s) in gemini_samples().items()}), encoding="utf-8"
+    )
+    _ = temp.replace(path)
+
+
 def render_preview(
     post: Post,
     s: VoiceSetting,
@@ -98,6 +143,12 @@ def render_preview(
         finally:
             temp.unlink(missing_ok=True)
         _evict(cache_dir)
+        _, model = parse_voice(s.voice)
+        if model is not None:
+            # Gemini bills a fixed 25 audio tokens per second, so each preview measures tokens per char.
+            load_samples(cache_dir)
+            record_gemini_sample(model, len(text), len(audio) / 1000)
+            _save_samples(cache_dir)
     return Preview(key, path, len(text), estimate_cost_usd(s, len(text), batch=False), cached=False)
 
 

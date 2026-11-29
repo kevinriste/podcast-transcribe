@@ -55,11 +55,14 @@ from podcast_shared.voices import chunk_text as chunk_text
 from podcast_shared.voices import clean_custom_style as clean_custom_style
 from podcast_shared.voices import estimate_cost_usd as estimate_cost_usd
 from podcast_shared.voices import gemini_cost_usd as gemini_cost_usd
+from podcast_shared.voices import gemini_samples as gemini_samples
 from podcast_shared.voices import list_gemini_models as list_gemini_models
 from podcast_shared.voices import parse_voice as parse_voice
+from podcast_shared.voices import record_gemini_sample as record_gemini_sample
 from podcast_shared.voices import synthesize as synthesize
 from podcast_shared.voices import synthesize_gemini_sync as synthesize_gemini_sync
 from podcast_shared.voices import tier_of as tier_of
+from podcast_shared.voices import tokens_per_char as tokens_per_char
 from podcast_shared.voices import validate_setting as validate_setting
 
 logger = logging.getLogger(__name__)
