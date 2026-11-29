@@ -1,0 +1,4 @@
+# Copy this file to vhost/<VOICE_STUDIO_HOST> and replace the LAN range.
+# nginx-proxy includes it inside the generated server block.
+allow 192.168.0.0/24;
+deny all;

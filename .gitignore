@@ -19,6 +19,7 @@
 /rss/feeds.yaml
 /imap/sources.yaml
 /.env
+/voice-studio/.env
 !/.env.example
 /nginx-proxy-certbot-docker/.env
 /prepare-text/stats/

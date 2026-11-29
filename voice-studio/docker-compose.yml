@@ -1,0 +1,42 @@
+services:
+  voice-studio:
+    build:
+      context: ..
+      dockerfile: voice-studio/Dockerfile
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      GOOGLE_APPLICATION_CREDENTIALS: ${GOOGLE_APPLICATION_CREDENTIALS}
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      OPENAI_API_KEY_SHARE: ${OPENAI_API_KEY_SHARE:-}
+      OPENAI_API_KEY_NOSHARE: ${OPENAI_API_KEY_NOSHARE:-}
+      NOSHARE_MODELS: ${NOSHARE_MODELS:-gpt-6-luna}
+      OPENAI_FLEX: ${OPENAI_FLEX:-1}
+      OPENAI_FLEX_TIMEOUT: ${OPENAI_FLEX_TIMEOUT:-900}
+      PODCAST_SUMMARY_MODEL: ${PODCAST_SUMMARY_MODEL:-gpt-5.6-luna}
+      LISTENING_SPEED: ${LISTENING_SPEED:-1.0}
+      TZ: ${TZ:-UTC}
+      PIPELINE_ROOT: ${PWD}
+      VOICE_STUDIO_CACHE: ${PWD}/voice-studio/cache
+      VOICE_STUDIO_BACKUPS: ${PWD}/voice-studio/backups
+      VIRTUAL_HOST: ${VOICE_STUDIO_HOST}
+      LETSENCRYPT_HOST: ${VOICE_STUDIO_HOST}
+      VIRTUAL_PORT: "8000"
+    user: "${VOICE_STUDIO_UID}:${VOICE_STUDIO_GID}"
+    volumes:
+      - ../text-to-speech:${PWD}/text-to-speech:ro
+      - ../text-to-speech/narrators.yaml:${PWD}/text-to-speech/narrators.yaml:rw
+      - ../shared:${PWD}/shared:ro
+      - ../prepare-text/text-input-cleaned-archive:${PWD}/prepare-text/text-input-cleaned-archive:ro
+      - ../dropcaster-docker/audio:${PWD}/dropcaster-docker/audio:rw
+      - ../dropcaster-docker/audio-archive:${PWD}/dropcaster-docker/audio-archive:ro
+      - ${GOOGLE_APPLICATION_CREDENTIALS}:${GOOGLE_APPLICATION_CREDENTIALS}:ro
+      - ./cache:${PWD}/voice-studio/cache:rw
+      - ./backups:${PWD}/voice-studio/backups:rw
+    networks:
+      - proxy
+    restart: unless-stopped
+
+networks:
+  proxy:
+    external: true
+    name: nginx-proxy-certbot-docker_default

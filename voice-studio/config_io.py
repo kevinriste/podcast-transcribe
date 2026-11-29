@@ -49,6 +49,20 @@ def _entry(setting: VoiceSetting, *, match_from: str = "") -> CommentedMap:
     return entry
 
 
+def _update_entry(target: dict[str, object], setting: VoiceSetting, *, match_from: str = "") -> None:
+    desired: dict[str, object] = {"voice": setting.voice}
+    if match_from:
+        desired["match_from"] = match_from
+    if setting.style_prompt:
+        desired["style_prompt"] = setting.style_prompt
+    if not isclose(setting.speed, 1.0):
+        desired["speed"] = setting.speed
+    for key in ("engine", "match_from", "voice", "style", "style_prompt", "speed"):
+        if key not in desired:
+            _ = target.pop(key, None)
+    target.update(desired)
+
+
 def save_settings(
     path: pathlib.Path, default: VoiceSetting, rules: list[SourceSetting], backup_dir: pathlib.Path
 ) -> None:
@@ -66,12 +80,23 @@ def save_settings(
         if not is_json_object(loaded):
             msg = "narrators config must be a mapping"
             raise ValueError(msg)
-        loaded["default"] = _entry(default)
+        existing_default = loaded.get("default")
+        if is_json_object(existing_default):
+            _update_entry(existing_default, default)
+        else:
+            loaded["default"] = _entry(default)
         existing = loaded.get("narrators")
         entries: list[object] = existing if is_json_array(existing) else []
         loaded["narrators"] = entries
-        entries.clear()
-        entries.extend(_entry(rule.setting, match_from=rule.match_from) for rule in rules)
+        for index, rule in enumerate(rules):
+            current = entries[index] if index < len(entries) else None
+            if is_json_object(current):
+                _update_entry(current, rule.setting, match_from=rule.match_from)
+            elif index < len(entries):
+                entries[index] = _entry(rule.setting, match_from=rule.match_from)
+            else:
+                entries.append(_entry(rule.setting, match_from=rule.match_from))
+        del entries[len(rules) :]
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}-", suffix=".tmp", dir=path.parent)
         temp_path = pathlib.Path(temp_name)

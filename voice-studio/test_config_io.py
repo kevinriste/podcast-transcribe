@@ -9,7 +9,7 @@ from podcast_shared import VoiceSetting
 
 from config_io import SourceSetting, read_settings, save_settings
 
-SAMPLE = "# Keep this comment\ndefault_voice: Sulafat\nnarrators:\n  - match_from: Example Source\n    engine: gemini-flash\n    voice: Kore\ncomment_voices:\n  narrator: en-US-Wavenet-F\n"
+SAMPLE = "# Keep this comment\ndefault_voice: Sulafat\nnarrators:\n  - match_from: Example Source # Keep source comment\n    engine: gemini-flash\n    voice: Kore # Keep voice comment\ncomment_voices:\n  narrator: en-US-Wavenet-F\n"
 
 
 def test_save_round_trip_keeps_comments() -> None:
@@ -26,6 +26,8 @@ def test_save_round_trip_keeps_comments() -> None:
         )
         written = path.read_text(encoding="utf-8")
         assert "# Keep this comment" in written
+        assert "# Keep source comment" in written
+        assert "# Keep voice comment" in written
         assert "comment_voices:" in written
         assert read_settings(path)[1][0].setting.voice == "en-US-Neural2-A"
 

@@ -26,7 +26,7 @@ Converts incoming emails (Substack/Beehiiv newsletters, web links, YouTube video
 
 ## Commands & Development Workflow
 
-There are 6 independent uv-managed Python subprojects: `imap/`, `rss/`, `archive/`, `prepare-text/`, `text-to-speech/`, and `shared/`. Always `cd` into the subproject directory first.
+There are 7 independent uv-managed Python subprojects: `imap/`, `rss/`, `archive/`, `prepare-text/`, `text-to-speech/`, `shared/`, and `voice-studio/`. Always `cd` into the subproject directory first.
 
 ```bash
 # Install dependencies for all subprojects
@@ -36,6 +36,7 @@ cd archive && uv sync
 cd prepare-text && uv sync
 cd text-to-speech && uv sync
 cd shared && uv sync
+cd voice-studio && uv sync
 
 # Run pipeline components individually
 cd imap && uv run python3 parse_email.py
@@ -44,11 +45,11 @@ cd archive && uv run python3 check-archive.py
 cd prepare-text && uv run python3 prepare_text.py
 cd text-to-speech && uv run python3 text_to_speech.py
 
-# One-off audition: render a text file with a chosen Gemini TTS engine + voice
+# One-off audition: render a text file with a chosen classic or Gemini voice id
 # into the feed, annotated (synchronous, not batch)
-cd text-to-speech && uv run python3 audition.py "<file.txt>" --engine gemini-3.1-flash --voice Callirrhoe
+cd text-to-speech && uv run python3 audition.py "<file.txt>" --voice en-US-Chirp3-HD-Charon --speed 1.1
 
-# Lint and format (run from subproject or root)
+# Lint and format (run from a subproject; the root pyproject only holds shared tool config)
 uv run ruff check .
 uv run ruff check --fix .
 uv run ruff format .
@@ -61,7 +62,7 @@ Tests are script-style `test_*.py` files next to the code in each subproject (no
 
 ```bash
 # Run every test script in every subproject
-for d in imap rss archive prepare-text text-to-speech shared; do (cd $d && for t in test_*.py; do uv run python3 "$t" >/dev/null || echo "FAIL $d/$t"; done); done
+for d in imap rss archive prepare-text text-to-speech shared voice-studio; do (cd "$d" && for t in test_*.py; do [ -f "$t" ] || continue; UV_PYTHON=3.12 uv run python3 "$t" >/dev/null || exit 1; done) || exit 1; done
 ```
 
 ---
@@ -136,10 +137,12 @@ Processes raw files from `prepare-text/text-input-raw/` according to rules in `p
 
 ### 5. `text-to-speech/text_to_speech.py` (Synthesis & ID3 Tagging)
 Reads `prepare-text/text-input-cleaned/*.txt`, parses `META_` headers, and routes synthesis according to `text-to-speech/narrators.yaml` (`narrators.example.yaml`):
+- **Narrator rules**: A new rule can specify a classic Cloud TTS voice id (`voice: en-US-Chirp3-HD-Charon`, optional `speed: 1.1`) or a Gemini model and speaker (`voice: gemini-3.1-flash-tts-preview:Callirrhoe`, optional `style_prompt: calm, warm and unhurried`) without an `engine`. An optional `default:` block sets the voice for unmatched sources. Existing `engine:` rules and `default_voice:` still load. The first case-insensitive `match_from` substring wins. Classic speed is 0.25–4.0; Gemini style is at most 200 characters.
 - **Engines**:
   - `wavenet` (default): Chunks into 3–5 kB segments and calls Google Cloud TTS (`en-US-Wavenet-F`) synchronously. If the article contains at least one `BLOCKQUOTE_MARKER`, it is rendered multi-voice (narrator + deterministically assigned quote voices from `multivoice.py`). If quote-free, markers are stripped for single-voice reading.
   - `gemini-flash` (`gemini-2.5-flash-preview-tts`), `gemini-pro` (`gemini-2.5-pro-preview-tts`), `gemini-3.1-flash` (`gemini-3.1-flash-tts-preview`): Chunks into 8–12 kB segments and submits as a Gemini Batch API job (~50% audio token discount). Parked in `text-to-speech/batch-pending/` with a state JSON. Finished batch jobs are collected on subsequent runs; failed batch jobs send a Gotify alert and fall back to WaveNet.
   - Comment episodes: Rendered multi-voice via Google Cloud TTS using `comment_voices` from `narrators.yaml` (narrator voice, quote voice pool, aside voice).
+  - General classic rules render synchronously through `shared/podcast_shared/voices.py`, including the selected rate and same-tier quote voices. Gemini voice ids keep the batch path.
 - **Listening time**: Every TTS episode (not YouTube) announces "Listening time: 2 minutes, 30 seconds." right after its author/title intro. The intro and body are synthesized separately (split at `LISTENING_TIME_MARKER`; no marker means the announcement goes first), and the quoted time is the whole episode's length, the announcement included, divided by `LISTENING_SPEED`. Comment and multi-voice episodes announce in the narrator voice. Gemini batch episodes record their intro chunk count in the batch state and announce with one synchronous Gemini call in the same voice when collected, falling back to WaveNet if that call fails.
 - **Summaries**:
   - Generated via Gemini `gemini-3.1-flash-lite` (`SUMMARY_MODEL`) in 2–3 concise sentences.
@@ -170,6 +173,11 @@ Reads `prepare-text/text-input-cleaned/*.txt`, parses `META_` headers, and route
 - **Retention**:
   - Prior to Dropcaster execution, topical audio files older than `PODCAST_RETENTION_WEEKS` (default 8) are moved to `dropcaster-docker/audio-archive/` (moved, never deleted).
   - The evergreen feed directory (`audio/evergreen/`) is excluded from retention cuts and accumulates continuously.
+
+### 7. `voice-studio/` (Private narrator editor)
+FastAPI serves a single HTML page to compare narrator voices on cleaned archived posts. It reads `META_FROM` sources from `prepare-text/text-input-cleaned-archive/`, projects 30- and 90-day list cost, and serves cached short previews beside the published MP3. One full audition can run at a time in the background. Saving edits only `default` and `narrators` in a comment-preserving YAML round trip, validates with the pipeline's strict loader, backs up the original, and atomically replaces it. Cache and backups live in gitignored `voice-studio/cache/` and `voice-studio/backups/` (override with `VOICE_STUDIO_CACHE` and `VOICE_STUDIO_BACKUPS`).
+
+For deployment, set `VOICE_STUDIO_HOST`, `VOICE_STUDIO_UID`, and `VOICE_STUDIO_GID` in root `.env`, create the cache/backups directories owned by that uid/gid, and from the repository root run `set -a; . ./.env; set +a; docker compose -f voice-studio/docker-compose.yml up -d --build`. The root `.env` has a shell include, so Compose cannot parse it with `--env-file`; sourcing it exports values without writing a second secrets file. Copy `nginx-proxy-certbot-docker/vhost.example/voice-studio` to the gitignored `vhost/<VOICE_STUDIO_HOST>` and set the actual LAN range there. The container joins `nginx-proxy-certbot-docker_default`; the proxy handles the certificate. Compose uses the repository-root `$PWD` for bind mount destinations, so run it from that root. This page has no application login; restrict access at the proxy.
 
 ---
 
@@ -225,6 +233,8 @@ Configured in gitignored root `.env` (template in `.env.example`):
 | `LISTENING_SPEED` | Playback speed the spoken listening time is quoted at (default `1.0`). |
 | `TZ` | Timezone for log timestamps (default `UTC`). |
 | `LOG_DIR` | Per-run execution log directory for `process-caller.sh`. |
+| `VOICE_STUDIO_HOST`, `VOICE_STUDIO_UID`, `VOICE_STUDIO_GID` | Private Voice Studio hostname and host uid/gid for Docker writes. |
+| `PIPELINE_ROOT`, `VOICE_STUDIO_CACHE`, `VOICE_STUDIO_BACKUPS` | Optional direct-run path overrides for Voice Studio. |
 | `GMAIL_PRIMARY_ACCOUNT`, `CF_TOKEN`, `CF_ACCOUNT_ID` | Cloudflare DNS and email for ACME certificate renewal. |
 
 ---
@@ -241,15 +251,16 @@ Configured in gitignored root `.env` (template in `.env.example`):
 - **Evergreen feed audio**: `dropcaster-docker/audio/evergreen/`
 - **Archived audio**: `dropcaster-docker/audio-archive/`
 - **Vision deferrals** (HTML raw files awaiting image descriptions): `prepare-text/vision-deferrals.json`
+- **Voice Studio preview cache and config backups**: `voice-studio/cache/`, `voice-studio/backups/`
 
 ---
 
 ## Common Administrative Tasks
 
 - **Reprocess an RSS item**: Edit `rss/feed-guids/<FeedTitle>.txt` and revert/delete the latest GUID.
-- **Audition a Gemini TTS voice**:
+- **Audition a voice**:
   ```bash
-  cd text-to-speech && uv run python3 audition.py "<file.txt>" --engine gemini-3.1-flash --voice Callirrhoe
+  cd text-to-speech && uv run python3 audition.py "<file.txt>" --voice gemini-3.1-flash-tts-preview:Callirrhoe --style-prompt "calm, warm and unhurried"
   ```
 - **Force reinstating editable shared module**:
   ```bash

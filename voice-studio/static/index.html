@@ -96,7 +96,13 @@
     $('sources').innerHTML = state.rows.map((row, i) => `<div class="source-row"><div><div class="source-name">${escapeHTML(row.name)}</div><div class="source-detail">${row.posts} post${row.posts===1?'':'s'} in 90 days</div></div><div class="setting-summary">${escapeHTML(settingSummary(row.setting))}</div><div class="cost">${money(row.cost_30d)}/mo</div><button type="button" data-edit="${i}">Edit</button></div>`).join('');
     $('sources').querySelectorAll('[data-edit]').forEach(button => button.addEventListener('click', () => openEditor(state.rows[Number(button.dataset.edit)])));
   }
-  function tierFor(setting) { return setting.voice.includes(':') ? setting.voice.split(':',1)[0] : state.catalog.tiers.find(t => (state.catalog.classic_voices[t.id] || []).includes(setting.voice))?.id || 'wavenet'; }
+  function tierFor(setting) {
+    if (setting.voice.includes(':')) return setting.voice.split(':',1)[0];
+    const listed=state.catalog.tiers.find(t => (state.catalog.classic_voices[t.id] || []).includes(setting.voice))?.id;
+    if (listed) return listed;
+    const shape=setting.voice.match(/^en-[^-]+-(Chirp3-HD|Chirp-HD|Standard|Wavenet|Neural2|Studio)-/i);
+    return shape ? shape[1].toLowerCase() : 'wavenet';
+  }
   function populateTier() {
     $('tier').innerHTML = [...state.catalog.tiers.map(t => `<option value="${escapeHTML(t.id)}">${escapeHTML(t.id)} · $${t.price_per_1m_chars}/1M chars</option>`), ...state.catalog.gemini_models.map(m => `<option value="${escapeHTML(m.id)}">${escapeHTML(m.label)}</option>`)].join('');
   }
@@ -104,7 +110,8 @@
     const tier = $('tier').value; const gemini=tier.startsWith('gemini-');
     const voices = gemini ? state.catalog.gemini_speakers : (state.catalog.classic_voices[tier] || []);
     $('voice').innerHTML = voices.map(name => `<option value="${escapeHTML(name)}">${escapeHTML(name)}</option>`).join('');
-    if (voices.includes(preferred)) $('voice').value=preferred;
+    if (preferred && !voices.includes(preferred)) $('voice').add(new Option(`${preferred} (not in live catalog)`,preferred));
+    if (preferred) $('voice').value=preferred;
     $('speed').disabled=gemini; $('style-field').disabled=!gemini; $('custom-style').disabled=!gemini;
     $('render-previews').disabled=voices.length===0; $('render-full').disabled=voices.length===0;
   }
@@ -150,7 +157,9 @@
     state.row=row; state.selected=new Set(row.recent.slice(0,3).map(post=>post.stamp));
     $('editor').classList.add('open'); $('edit-title').textContent=`Edit: ${row.name}`;
     $('edit-subtitle').textContent=row.name==='Default'?'Used when no source rule matches.':`${row.posts} post${row.posts===1?'':'s'} in the past 90 days`;
-    $('tier').value=tierFor(row.setting);
+    const currentTier=tierFor(row.setting);
+    if (![...$('tier').options].some(option=>option.value===currentTier)) $('tier').add(new Option(`${currentTier} (not in live catalog)`,currentTier));
+    $('tier').value=currentTier;
     populateVoice(row.setting.voice.includes(':')?row.setting.voice.split(':',2)[1]:row.setting.voice);
     $('speed').value=row.setting.speed || 1;
     state.style=Object.keys(state.catalog.style_presets).find(name=>name!=='Custom'&&state.catalog.style_presets[name]===row.setting.style_prompt) || 'Custom';

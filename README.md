@@ -123,6 +123,12 @@ Article text content starts here...
 - **Stitching**: pydub `AudioSegment` concatenation
 - **Summary**: Gemini `gemini-3.1-flash-lite` generates a 2-3 sentence description
 
+### Private Voice Studio
+
+`voice-studio/` lists recent sources and lets you choose any listed Google Cloud TTS voice or an AI Studio Gemini TTS model and speaker. It estimates 30- and 90-day cost, caches short previews from archived cleaned posts, plays them beside published episodes, and can render one full episode into the feed. Saving narrator rules validates them with the pipeline loader, preserves YAML comments and other sections, makes a backup, and atomically replaces `narrators.yaml`.
+
+Set `VOICE_STUDIO_HOST`, `VOICE_STUDIO_UID`, and `VOICE_STUDIO_GID` in the root `.env`. Create `voice-studio/cache/` and `voice-studio/backups/` for that uid/gid, and configure a private LAN allowlist by copying `nginx-proxy-certbot-docker/vhost.example/voice-studio` to the gitignored `vhost/<VOICE_STUDIO_HOST>` and editing the range. From the repository root, run `set -a; . ./.env; set +a; docker compose -f voice-studio/docker-compose.yml up -d --build`. The root `.env` has a shell include and cannot be passed to Compose with `--env-file`. The container joins the existing nginx-proxy network. The page has no application login, so the proxy allowlist must be in place before exposure.
+
 ## Tagging & Publishing
 
 - **ID3 tags** via mutagen (v1 + v2): `TIT2` (title), `TT3` (description with summary + source link), `WXXX` (source URL)
@@ -138,6 +144,7 @@ podcast-transcribe/
   prepare-text/      # Filtering + cleaning (prepare_text.py, filters.yaml)
   text-to-speech/    # TTS + tagging (text_to_speech.py)
   shared/            # Shared utilities (podcast_shared/)
+  voice-studio/      # Private narrator settings and preview page
   dropcaster-docker/ # Feed generation + audio hosting
   process.sh         # Pipeline orchestration
 ```
