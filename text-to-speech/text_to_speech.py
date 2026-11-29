@@ -25,9 +25,12 @@ from google import genai
 from google.cloud import texttospeech
 from google.genai import types as genai_types
 from podcast_shared import (
+    GEMINI_SPEAKERS,
+    VoiceSetting,
     apply_id3_tags,
     generate_summary,
     get_gemini_client,
+    is_json_array,
     is_json_object,
     listening_speed,
     listening_time_phrase,
@@ -36,7 +39,10 @@ from podcast_shared import (
     set_file_pub_date,
     split_intro,
     split_metadata,
+    tier_of,
+    validate_setting,
 )
+from podcast_shared.voices import synthesize
 from pydub import AudioSegment
 
 from multivoice import (
@@ -91,6 +97,7 @@ GEMINI_TTS_MODELS = {
     "gemini-3.1-flash": "gemini-3.1-flash-tts-preview",
 }
 DEFAULT_GEMINI_VOICE = "Sulafat"
+_default_narrator_rule: "NarratorRule | None" = None
 
 BATCH_JOB_RUNNING_STATES = frozenset(
     {
@@ -122,6 +129,16 @@ class NarratorRule:
     engine: str
     voice: str
     style_prompt: str
+    speed: float = 1.0
+
+    @property
+    def setting(self) -> VoiceSetting:
+        """Return the normalized voice setting for this rule."""
+        if self.engine in GEMINI_TTS_MODELS:
+            return VoiceSetting(f"{GEMINI_TTS_MODELS[self.engine]}:{self.voice}", self.style_prompt)
+        if self.engine == "gemini":
+            return VoiceSetting(self.voice, self.style_prompt)
+        return VoiceSetting(self.voice if self.engine == "google" else DEFAULT_NARRATOR_VOICE, speed=self.speed)
 
 
 class NarratorEntry(TypedDict, total=False):
@@ -131,6 +148,7 @@ class NarratorEntry(TypedDict, total=False):
     engine: str
     voice: str
     style_prompt: str
+    speed: float
 
 
 class CommentVoicesConfig(TypedDict, total=False):
@@ -154,6 +172,7 @@ class NarratorConfig(TypedDict, total=False):
     """The narrators.yaml document."""
 
     default_voice: str
+    default: NarratorEntry
     narrators: list[NarratorEntry]
     comment_voices: CommentVoicesConfig
     evergreen_feed: EvergreenFeedConfig
@@ -214,36 +233,117 @@ class BatchState(TypedDict, total=False):
     style_prompt: str
 
 
-def load_narrator_rules() -> list[NarratorRule]:
-    """Load narrator rules from narrators.yaml; missing file means all-Wavenet.
+def _rule_from_entry(entry: dict[str, object], default_voice: str, label: str) -> tuple[NarratorRule | None, list[str]]:
+    errors: list[str] = []
+    match_from = entry.get("match_from", "")
+    voice = entry.get("voice", default_voice)
+    engine = entry.get("engine")
+    style = entry.get("style_prompt", entry.get("style", ""))
+    speed = entry.get("speed", 1.0)
+    if not isinstance(match_from, str):
+        errors.append(f"{label}: match_from must be a string")
+        match_from = ""
+    if not isinstance(voice, str):
+        errors.append(f"{label}: voice must be a string")
+        voice = ""
+    if not isinstance(style, str):
+        errors.append(f"{label}: style_prompt must be a string")
+        style = ""
+    if not isinstance(speed, (int, float)) or isinstance(speed, bool):
+        errors.append(f"{label}: speed must be a number")
+        speed = 1.0
+    if engine is not None and not isinstance(engine, str):
+        errors.append(f"{label}: engine must be a string")
+        engine = ""
+    if engine is None:
+        if ":" in voice:
+            model, speaker = voice.split(":", 1)
+            engine = next((key for key, value in GEMINI_TTS_MODELS.items() if value == model), "gemini")
+            rule_voice = speaker if engine != "gemini" else voice
+        elif tier_of(voice) != "other":
+            engine, rule_voice = "google", voice
+        else:
+            engine, rule_voice = "google", voice
+    else:
+        rule_voice = voice
+    if engine not in {"wavenet", "google", "gemini", *GEMINI_TTS_MODELS}:
+        errors.append(f"{label}: unknown engine {engine}")
+    rule = NarratorRule(match_from, engine, rule_voice, style, float(speed))
+    if engine != "wavenet":
+        errors.extend(f"{label}: {error}" for error in validate_setting(rule.setting))
+    if engine == "google" and voice.startswith("en-US-Chirp3-HD-") and voice.rsplit("-", 1)[-1] not in GEMINI_SPEAKERS:
+        errors.append(f"{label}: unknown Chirp3-HD speaker in {voice}")
+    return (None if errors else rule), errors
+
+
+def _load_config(path: pathlib.Path, *, strict: bool) -> tuple[NarratorRule, list[NarratorRule]]:
+    default = NarratorRule("", "wavenet", DEFAULT_NARRATOR_VOICE, "")
+    if not path.exists():
+        return default, []
+    raw: object = yaml.safe_load(path.read_text(encoding="utf-8"))  # pyright: ignore[reportAny]
+    if not is_json_object(raw):
+        msg = "narrators config must be a mapping"
+        raise ValueError(msg)
+    config = raw
+    default_voice = config.get("default_voice", DEFAULT_GEMINI_VOICE)
+    if not isinstance(default_voice, str):
+        default_voice = DEFAULT_GEMINI_VOICE
+    errors: list[str] = []
+    default_entry = config.get("default")
+    if default_entry is not None:
+        if is_json_object(default_entry):
+            parsed, found = _rule_from_entry(default_entry, DEFAULT_NARRATOR_VOICE, "default")
+            errors.extend(found)
+            if parsed is not None:
+                default = parsed
+        else:
+            errors.append("default must be a mapping")
+    entries = config.get("narrators", [])
+    if not is_json_array(entries):
+        msg = "narrators must be a list"
+        raise ValueError(msg)
+    rules: list[NarratorRule] = []
+    for index, entry in enumerate(entries):
+        if not is_json_object(entry):
+            errors.append(f"narrators[{index}] must be a mapping")
+            continue
+        parsed, found = _rule_from_entry(entry, default_voice, f"narrators[{index}]")
+        errors.extend(found)
+        if parsed is not None:
+            rules.append(parsed)
+    if errors:
+        if strict:
+            raise ValueError("; ".join(errors))
+        for error in errors:
+            logging.warning("Ignoring invalid narrator setting: %s", error)
+    return default, rules
+
+
+def load_narrator_config(path: pathlib.Path) -> tuple[NarratorRule, list[NarratorRule]]:
+    """Load and strictly validate a narrator config.
 
     Returns:
-        The configured rules, in order.
+        The default rule and ordered source rules.
 
     """
-    config_path = pathlib.Path(narrator_config_file)
-    if not config_path.exists():
-        return []
-    config: NarratorConfig = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
-    default_voice = config.get("default_voice", DEFAULT_GEMINI_VOICE)
-    rules: list[NarratorRule] = []
-    for entry in config.get("narrators", []):
-        engine = entry.get("engine", "wavenet")
-        if engine != "wavenet" and engine not in GEMINI_TTS_MODELS:
-            logging.warning("Ignoring narrator rule with unknown engine %r", engine)
-            continue
-        rules.append(
-            NarratorRule(
-                match_from=entry.get("match_from", ""),
-                engine=engine,
-                voice=entry.get("voice", default_voice),
-                style_prompt=entry.get("style_prompt", ""),
-            )
-        )
+    return _load_config(path, strict=True)
+
+
+def load_narrator_rules() -> list[NarratorRule]:
+    """Load valid rules for cron, logging and skipping malformed entries.
+
+    Returns:
+        Ordered valid rules.
+
+    """
+    global _default_narrator_rule
+    _default_narrator_rule, rules = _load_config(pathlib.Path(narrator_config_file), strict=False)
     return rules
 
 
-def resolve_narrator(metadata: dict[str, str], rules: list[NarratorRule]) -> NarratorRule:
+def resolve_narrator(
+    metadata: dict[str, str], rules: list[NarratorRule], default: NarratorRule | None = None
+) -> NarratorRule:
     """Pick the narrator rule for a file by matching META_FROM; first match wins.
 
     Returns:
@@ -254,7 +354,11 @@ def resolve_narrator(metadata: dict[str, str], rules: list[NarratorRule]) -> Nar
     for rule in rules:
         if rule.match_from and rule.match_from.casefold() in meta_from:
             return rule
-    return NarratorRule(match_from="", engine="wavenet", voice="", style_prompt="")
+    return (
+        default
+        or _default_narrator_rule
+        or NarratorRule(match_from="", engine="wavenet", voice=DEFAULT_NARRATOR_VOICE, style_prompt="")
+    )
 
 
 def build_description(
@@ -486,7 +590,8 @@ def submit_gemini_batch(incoming_filename: pathlib.Path, intro: str, body: str, 
     # The intro is chunked on its own so its audio ends where the listening time goes.
     intro_chunks = chunk_text(intro, GEMINI_MIN_STEP_BYTES, GEMINI_MAX_STEP_BYTES)
     chunks = intro_chunks + chunk_text(body, GEMINI_MIN_STEP_BYTES, GEMINI_MAX_STEP_BYTES)
-    generate_config = _gemini_speech_config(rule.voice)
+    gemini_voice = rule.setting.voice.split(":", 1)[1]
+    generate_config = _gemini_speech_config(gemini_voice)
     requests = [
         genai_types.InlinedRequest(
             contents=[
@@ -500,7 +605,7 @@ def submit_gemini_batch(incoming_filename: pathlib.Path, intro: str, body: str, 
         for chunk in chunks
     ]
     client = get_gemini_client()
-    model = GEMINI_TTS_MODELS[rule.engine]
+    model = GEMINI_TTS_MODELS.get(rule.engine, rule.setting.voice.split(":", 1)[0])
     logging.info("Submitting %d-chunk %s batch job for %s", len(requests), model, name)
     job = client.batches.create(
         model=model,
@@ -518,7 +623,7 @@ def submit_gemini_batch(incoming_filename: pathlib.Path, intro: str, body: str, 
         "job_name": job.name,
         "engine": rule.engine,
         "model": model,
-        "voice": rule.voice,
+        "voice": gemini_voice,
         "txt_file": held_txt.name,
         "submitted_at": datetime.now(tz=UTC).isoformat(),
         "intro_chunks": len(intro_chunks),
@@ -729,7 +834,7 @@ def article_multivoice_plan(content_text: str, engine: str) -> list[tuple[str, s
         The ``(text, speaker)`` plan, or None when the episode should stay single-voice.
 
     """
-    if engine != "wavenet":
+    if engine not in {"wavenet", "google"}:
         return None
     utterances = plan_article_utterances(content_text)
     quote_runs = sum(1 for _, speaker in utterances if speaker != "NARRATOR")
@@ -947,11 +1052,24 @@ def text_to_speech(incoming_filename: str | pathlib.Path, rules: list[NarratorRu
             aside_count,
         )
         narrator_voice, quote_pool, aside_voice = load_comment_voices()
-        body_segments = render_utterances(plan, narrator_voice, quote_pool, aside_voice)
+        if rule.engine == "google":
+            narrator_voice = rule.voice
+            same_tier = [voice for voice in quote_pool if tier_of(voice) == tier_of(narrator_voice)]
+            if len(same_tier) >= 4:
+                quote_pool = same_tier
+            else:
+                locale = "-".join(narrator_voice.split("-")[:2])
+                catalog = texttospeech.TextToSpeechClient().list_voices(language_code=locale)  # pyright: ignore[reportUnknownMemberType]
+                quote_pool = sorted(
+                    voice.name
+                    for voice in catalog.voices
+                    if tier_of(voice.name) == tier_of(narrator_voice) and voice.name != narrator_voice
+                )[:4] or [narrator_voice]
+        body_segments = render_utterances(plan, narrator_voice, quote_pool, aside_voice, rule.speed)
         if body_segments:
 
             def narrate(text: str) -> list[AudioSegment]:
-                return render_utterances([(text, "NARRATOR")], narrator_voice, quote_pool)
+                return render_utterances([(text, "NARRATOR")], narrator_voice, quote_pool, speed=rule.speed)
 
             segments = with_listening_time(
                 narrate(intro) if intro else [],
@@ -964,11 +1082,18 @@ def text_to_speech(incoming_filename: str | pathlib.Path, rules: list[NarratorRu
             return
         logging.error("No audio for multi-voice article %s; falling back to single voice", incoming_path.name)
         send_gotify_notification("Article multi-voice failed", f"Falling back to single voice for {incoming_path.name}")
-    if rule.engine in GEMINI_TTS_MODELS:
+    if rule.engine in GEMINI_TTS_MODELS or rule.engine == "gemini":
         logging.info("Routing %s to %s (voice %s)", incoming_path.name, rule.engine, rule.voice)
         submit_gemini_batch(incoming_path, intro, body, rule)
         return
-    segments = synthesize_wavenet_episode(intro, body)
+    if rule.engine == "google":
+        segments = with_listening_time(
+            synthesize(intro, rule.setting),
+            synthesize(body, rule.setting),
+            lambda phrase: join_segments(synthesize(phrase, rule.setting)),
+        )
+    else:
+        segments = synthesize_wavenet_episode(intro, body)
     finalize_episode(name, metadata, clean_content, segments)
     logging.info("Removing original text file")
     incoming_path.unlink()

@@ -4,8 +4,10 @@
 
 import base64
 from math import isclose
+from typing import override
 from unittest.mock import patch
 
+from google.api_core.exceptions import InvalidArgument
 from google.genai.interactions import Interaction
 from pydub import AudioSegment
 
@@ -35,7 +37,7 @@ class FakeTts:
 
         """
         _ = (retry, timeout)
-        self.requests.append(request)
+        self.requests.append(request.copy())
         return type("Response", (), {"audio_content": b"ID3"})()
 
 
@@ -61,6 +63,28 @@ def test_long_text_chunks() -> None:
     assert len(fake.requests) > 1
     texts = [getattr(request.get("input"), "text", None) for request in fake.requests]
     assert all(isinstance(value, str) and len(value.encode()) <= 5000 for value in texts)
+
+
+def test_effects_profile_fallback() -> None:
+    """Retry a classic voice without effects if its tier rejects the profile."""
+
+    class RejectEffects(FakeTts):
+        @override
+        def synthesize_speech(self, *, request: dict[str, object], retry: object, timeout: float) -> object:
+            response = super().synthesize_speech(request=request, retry=retry, timeout=timeout)
+            if len(self.requests) == 1:
+                msg = "effects profile unsupported"
+                raise InvalidArgument(msg)
+            return response
+
+    fake = RejectEffects()
+    with patch.object(AudioSegment, "from_mp3", return_value=AudioSegment.silent(duration=10)):
+        _ = synthesize("Hello.", VoiceSetting("en-US-Chirp3-HD-Charon"), tts_client=fake)
+    assert len(fake.requests) == 2
+    first_config = fake.requests[0]["audio_config"]
+    second_config = fake.requests[1]["audio_config"]
+    assert getattr(first_config, "effects_profile_id", None)
+    assert not getattr(second_config, "effects_profile_id", None)
 
 
 class FakeInteractions:
@@ -139,4 +163,5 @@ if __name__ == "__main__":
     test_validation_and_cost()
     test_classic_request()
     test_long_text_chunks()
+    test_effects_profile_fallback()
     test_gemini_prepends_style()

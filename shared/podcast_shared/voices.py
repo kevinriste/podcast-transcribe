@@ -11,7 +11,13 @@ from typing import Protocol
 
 from google import genai
 from google.api_core import retry
-from google.api_core.exceptions import DeadlineExceeded, InternalServerError, ServiceUnavailable, TooManyRequests
+from google.api_core.exceptions import (
+    DeadlineExceeded,
+    InternalServerError,
+    InvalidArgument,
+    ServiceUnavailable,
+    TooManyRequests,
+)
 from google.cloud import texttospeech
 from google.genai.interactions import Interaction
 from pydub import AudioSegment
@@ -386,6 +392,7 @@ def synthesize(
     Raises:
         ValueError: If the setting is invalid.
         TypeError: If a service response has the wrong shape.
+        InvalidArgument: If Cloud TTS rejects a request unrelated to the effects profile.
 
     """
     errors = validate_setting(s)
@@ -398,19 +405,25 @@ def synthesize(
     language_code = "-".join(s.voice.split("-")[:2])
     segments: list[AudioSegment] = []
     for chunk in chunk_text(text, 3000, 5000):
-        response = active.synthesize_speech(
-            request={
-                "input": texttospeech.SynthesisInput(text=chunk),
-                "voice": texttospeech.VoiceSelectionParams(language_code=language_code, name=s.voice),
-                "audio_config": texttospeech.AudioConfig(
-                    audio_encoding=texttospeech.AudioEncoding.MP3,
-                    effects_profile_id=["headphone-class-device"],
-                    speaking_rate=s.speed,
-                ),
-            },
-            retry=TTS_RETRY,
-            timeout=TTS_TIMEOUT,
-        )
+        request: dict[str, object] = {
+            "input": texttospeech.SynthesisInput(text=chunk),
+            "voice": texttospeech.VoiceSelectionParams(language_code=language_code, name=s.voice),
+            "audio_config": texttospeech.AudioConfig(
+                audio_encoding=texttospeech.AudioEncoding.MP3,
+                effects_profile_id=["headphone-class-device"],
+                speaking_rate=s.speed,
+            ),
+        }
+        try:
+            response = active.synthesize_speech(request=request, retry=TTS_RETRY, timeout=TTS_TIMEOUT)
+        except InvalidArgument as exc:
+            if "effects" not in str(exc).casefold():
+                raise
+            request["audio_config"] = texttospeech.AudioConfig(
+                audio_encoding=texttospeech.AudioEncoding.MP3,
+                speaking_rate=s.speed,
+            )
+            response = active.synthesize_speech(request=request, retry=TTS_RETRY, timeout=TTS_TIMEOUT)
         data = getattr(response, "audio_content", None)
         if not isinstance(data, bytes):
             msg = "Cloud TTS response has no audio_content"

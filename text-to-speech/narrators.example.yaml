@@ -19,6 +19,18 @@
 # To audition a model/voice combination on one article without touching this
 # config, use audition.py.
 
+# New voice-id form: omit engine and choose any Cloud TTS classic voice or an
+# AI Studio Gemini model plus speaker. Speed applies to classic voices only;
+# style_prompt applies to Gemini only. The optional default block controls
+# sources that match no rule. Omit it to keep en-US-Wavenet-F at 1.0x.
+# default:
+#   voice: en-US-Chirp3-HD-Charon
+#   speed: 1.1
+# narrators:
+#   - match_from: Example Source
+#     voice: gemini-3.1-flash-tts-preview:Callirrhoe
+#     style_prompt: calm, warm and unhurried
+
 # Gemini prebuilt voice used when a rule has no voice of its own.
 default_voice: Sulafat
 

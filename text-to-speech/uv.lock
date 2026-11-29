@@ -548,24 +548,29 @@ version = "0.1.0"
 source = { editable = "../shared" }
 dependencies = [
     { name = "beautifulsoup4" },
+    { name = "google-cloud-texttospeech" },
     { name = "google-genai" },
     { name = "mutagen" },
     { name = "openai" },
+    { name = "pydub" },
     { name = "requests" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "beautifulsoup4", specifier = ">=4.12" },
-    { name = "google-genai", specifier = ">=1.0.0" },
+    { name = "google-cloud-texttospeech", specifier = ">=2.23.0" },
+    { name = "google-genai", specifier = ">=2.28.0,<3" },
     { name = "mutagen", specifier = ">=1.47.0" },
     { name = "openai", specifier = ">=1.60.0" },
+    { name = "pydub", specifier = ">=0.25.1" },
     { name = "requests", specifier = ">=2.32.3" },
 ]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "basedpyright", specifier = ">=1.20.0" },
+    { name = "pydub-stubs", specifier = ">=0.25.1.6" },
     { name = "ruff", specifier = ">=0.7.0" },
 ]
 

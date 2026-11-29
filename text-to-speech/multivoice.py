@@ -278,7 +278,7 @@ def _chunk(text: str, max_bytes: int) -> list[str]:
     return chunks
 
 
-def _synth(client: texttospeech.TextToSpeechClient, text: str, voice: str) -> AudioSegment | None:
+def _synth(client: texttospeech.TextToSpeechClient, text: str, voice: str, speed: float = 1.0) -> AudioSegment | None:
     """Synthesize one utterance via Google Cloud TTS (chunked if long).
 
     Returns:
@@ -287,11 +287,12 @@ def _synth(client: texttospeech.TextToSpeechClient, text: str, voice: str) -> Au
     """
     parts: list[AudioSegment] = []
     for chunk in _chunk(text, _MAX_TTS_BYTES):
-        voice_params = texttospeech.VoiceSelectionParams(language_code="en-US", name=voice)
+        voice_params = texttospeech.VoiceSelectionParams(language_code="-".join(voice.split("-")[:2]), name=voice)
         synthesis_input = texttospeech.SynthesisInput(text=chunk)
         with_fx = texttospeech.AudioConfig(
             audio_encoding=texttospeech.AudioEncoding.MP3,
             effects_profile_id=["headphone-class-device"],
+            speaking_rate=speed,
         )
         try:
             response = client.synthesize_speech(  # pyright: ignore[reportUnknownMemberType]
@@ -301,7 +302,7 @@ def _synth(client: texttospeech.TextToSpeechClient, text: str, voice: str) -> Au
             )
         except InvalidArgument:
             # Studio / Chirp3-HD voices reject effects profiles; retry plain.
-            plain = texttospeech.AudioConfig(audio_encoding=texttospeech.AudioEncoding.MP3)
+            plain = texttospeech.AudioConfig(audio_encoding=texttospeech.AudioEncoding.MP3, speaking_rate=speed)
             response = client.synthesize_speech(  # pyright: ignore[reportUnknownMemberType]
                 request={"input": synthesis_input, "voice": voice_params, "audio_config": plain},
                 retry=TTS_RETRY,
@@ -321,6 +322,7 @@ def render_utterances(
     narrator_voice: str,
     quote_pool: list[str],
     aside_voice: str = "",
+    speed: float = 1.0,
 ) -> list[AudioSegment]:
     """Synthesize planned utterances, each in its assigned voice.
 
@@ -333,7 +335,7 @@ def render_utterances(
     pause = AudioSegment.silent(duration=PAUSE_MS)
     out: list[AudioSegment] = []
     for text, speaker in utterances:
-        audio = _synth(client, text, assign_voice(speaker, narrator_voice, quote_pool, aside_voice))
+        audio = _synth(client, text, assign_voice(speaker, narrator_voice, quote_pool, aside_voice), speed)
         if audio is None:
             logging.warning("No audio for utterance by %s; skipping", speaker)
             continue
