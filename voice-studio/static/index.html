@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Podcast Voice Studio</title>
+  <style>
+    :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; --bg:#f6f7fa; --panel:#fff; --ink:#18212c; --muted:#5c6674; --line:#d9dfe7; --accent:#255cc8; --soft:#eaf0ff; --danger:#b32433; }
+    @media (prefers-color-scheme: dark) { :root { --bg:#141922; --panel:#1e2631; --ink:#e9edf4; --muted:#aab4c2; --line:#394453; --accent:#8baeff; --soft:#263759; --danger:#ff858f; } }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--ink); }
+    main { max-width:1180px; margin:0 auto; padding:36px 22px 80px; }
+    h1 { margin:0; font-size:2rem; letter-spacing:-.04em; }
+    h2 { margin:0 0 18px; font-size:1.25rem; }
+    p { margin:8px 0; }
+    .lead, .muted { color:var(--muted); }
+    .toolbar { display:flex; justify-content:space-between; align-items:end; gap:16px; margin-bottom:28px; }
+    .card { background:var(--panel); border:1px solid var(--line); border-radius:14px; box-shadow:0 2px 12px #00000008; }
+    .source-row { display:grid; grid-template-columns:minmax(140px,2fr) minmax(190px,2fr) minmax(75px,.7fr) auto; align-items:center; gap:16px; padding:17px 20px; border-bottom:1px solid var(--line); }
+    .source-row:last-child { border-bottom:0; }
+    .source-name { font-weight:700; overflow-wrap:anywhere; }
+    .source-detail { font-size:.88rem; color:var(--muted); }
+    .setting-summary { overflow-wrap:anywhere; }
+    button, select, input { font:inherit; }
+    button { border:1px solid var(--line); color:var(--ink); background:var(--panel); border-radius:8px; padding:8px 13px; cursor:pointer; }
+    button:hover { border-color:var(--accent); color:var(--accent); }
+    button:focus-visible, select:focus-visible, input:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+    button.primary { color:#fff; background:#255cc8; border-color:#255cc8; font-weight:700; }
+    button.primary:hover { background:#174aa8; color:#fff; }
+    button:disabled { opacity:.48; cursor:not-allowed; }
+    .cost { white-space:nowrap; font-weight:650; }
+    #editor { margin-top:22px; padding:24px; display:none; }
+    #editor.open { display:block; }
+    .editor-head { display:flex; align-items:start; justify-content:space-between; gap:16px; }
+    .form-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px; margin:20px 0; }
+    label.control { display:grid; gap:6px; font-weight:650; font-size:.9rem; }
+    select, input[type=number], input[type=text] { width:100%; border:1px solid var(--line); border-radius:8px; background:var(--panel); color:var(--ink); padding:9px 10px; }
+    fieldset { border:0; margin:0; padding:0; }
+    legend { font-weight:700; margin-bottom:8px; }
+    .chips { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; }
+    .chip.active { background:var(--soft); border-color:var(--accent); color:var(--accent); }
+    .two-col { display:grid; grid-template-columns:1fr 1fr; gap:22px; }
+    .subcard { border:1px solid var(--line); border-radius:10px; padding:18px; margin-top:20px; }
+    .post-choice { display:block; margin:6px 0; }
+    .post-choice input { margin-right:8px; }
+    .preview-row { border-top:1px solid var(--line); padding:14px 0; }
+    .players { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-top:8px; }
+    .players label { font-size:.85rem; color:var(--muted); display:block; }
+    audio { width:100%; height:36px; }
+    .actions { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin-top:20px; }
+    .notice { min-height:22px; margin:10px 0 0; color:var(--muted); }
+    .notice.error { color:var(--danger); }
+    .small { font-size:.85rem; }
+    @media (max-width:760px) { .source-row { grid-template-columns:1fr auto; } .source-row .setting-summary { grid-column:1/-1; grid-row:2; } .form-grid, .two-col { grid-template-columns:1fr 1fr; } }
+    @media (max-width:520px) { .form-grid, .two-col, .players { grid-template-columns:1fr; } main { padding:22px 12px 48px; } #editor { padding:17px; } .toolbar { display:block; } }
+  </style>
+</head>
+<body>
+<main>
+  <div class="toolbar"><div><h1>Podcast voices</h1><p class="lead">Choose a narrator, hear it on past posts, and see the cost before saving.</p></div><span id="load-status" class="muted small">Loading…</span></div>
+  <section id="sources" class="card" aria-label="Sources"></section>
+  <section id="editor" class="card" aria-label="Voice editor">
+    <div class="editor-head"><div><h2 id="edit-title"></h2><p id="edit-subtitle" class="muted"></p></div><button id="close-edit" type="button" aria-label="Close editor">Close</button></div>
+    <div class="form-grid">
+      <label class="control">Tier or Gemini model<select id="tier"></select></label>
+      <label class="control">Voice / speaker<select id="voice"></select></label>
+      <label class="control">Speed<input id="speed" type="number" min="0.25" max="4" step="0.05" value="1"></label>
+      <div><strong>Would have cost</strong><p id="would-cost" class="muted">—</p></div>
+    </div>
+    <fieldset id="style-field"><legend>Gemini style</legend><div id="style-chips" class="chips"></div><label class="control">Custom direction<input id="custom-style" type="text" maxlength="200" placeholder="How should this sound?"></label></fieldset>
+    <div class="two-col">
+      <div class="subcard"><h2>Preview on past posts</h2><p class="muted small">Choose up to three. Replaying a cached preview is free.</p><div id="post-choices"></div><label class="control">Choose another post<select id="older-posts"><option value="">Select a post…</option></select></label><div class="actions"><button id="render-previews" type="button" class="primary">Render previews</button></div></div>
+      <div class="subcard"><h2>Full episode</h2><p class="muted small">Publish one archived post into the feed with this setting.</p><label class="control">Post<select id="full-post"></select></label><div class="actions"><button id="render-full" type="button">Render in full</button></div><p id="render-status" class="notice" role="status"></p></div>
+    </div>
+    <div id="preview-results" class="subcard" hidden><h2>Listen side by side</h2><div id="preview-list"></div></div>
+    <div class="actions"><button id="save" class="primary" type="button">Save narrator setting</button><span id="save-status" class="notice" role="status"></span></div>
+  </section>
+</main>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const state = { catalog:null, rows:[], settings:null, row:null, selected:new Set(), style:'None' };
+  const money = amount => `~$${Number(amount || 0).toFixed(2)}`;
+  const escapeHTML = value => String(value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+  async function api(url, options={}) {
+    const response = await fetch(url, {headers:{'Content-Type':'application/json'}, ...options});
+    if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(Array.isArray(body.detail) ? body.detail.join('; ') : body.detail || `HTTP ${response.status}`); }
+    return response.json();
+  }
+  function note(id, message, error=false) { const node=$(id); node.textContent=message; node.classList.toggle('error', error); }
+  function settingSummary(setting) {
+    const [model, speaker] = setting.voice.includes(':') ? setting.voice.split(':',2) : ['',setting.voice];
+    return model ? `${model} · ${speaker}${setting.style_prompt ? ` · “${setting.style_prompt}”` : ''}` : `${setting.voice} · ${setting.speed || 1}×`;
+  }
+  function drawRows() {
+    $('sources').innerHTML = state.rows.map((row, i) => `<div class="source-row"><div><div class="source-name">${escapeHTML(row.name)}</div><div class="source-detail">${row.posts} post${row.posts===1?'':'s'} in 90 days</div></div><div class="setting-summary">${escapeHTML(settingSummary(row.setting))}</div><div class="cost">${money(row.cost_30d)}/mo</div><button type="button" data-edit="${i}">Edit</button></div>`).join('');
+    $('sources').querySelectorAll('[data-edit]').forEach(button => button.addEventListener('click', () => openEditor(state.rows[Number(button.dataset.edit)])));
+  }
+  function tierFor(setting) { return setting.voice.includes(':') ? setting.voice.split(':',1)[0] : state.catalog.tiers.find(t => (state.catalog.classic_voices[t.id] || []).includes(setting.voice))?.id || 'wavenet'; }
+  function populateTier() {
+    $('tier').innerHTML = [...state.catalog.tiers.map(t => `<option value="${escapeHTML(t.id)}">${escapeHTML(t.id)} · $${t.price_per_1m_chars}/1M chars</option>`), ...state.catalog.gemini_models.map(m => `<option value="${escapeHTML(m.id)}">${escapeHTML(m.label)}</option>`)].join('');
+  }
+  function populateVoice(preferred='') {
+    const tier = $('tier').value; const gemini=tier.startsWith('gemini-');
+    const voices = gemini ? state.catalog.gemini_speakers : (state.catalog.classic_voices[tier] || []);
+    $('voice').innerHTML = voices.map(name => `<option value="${escapeHTML(name)}">${escapeHTML(name)}</option>`).join('');
+    if (voices.includes(preferred)) $('voice').value=preferred;
+    $('speed').disabled=gemini; $('style-field').disabled=!gemini; $('custom-style').disabled=!gemini;
+    $('render-previews').disabled=voices.length===0; $('render-full').disabled=voices.length===0;
+  }
+  function drawStyles() {
+    $('style-chips').innerHTML=Object.keys(state.catalog.style_presets).map(name => `<button type="button" class="chip ${name===state.style?'active':''}" data-style="${escapeHTML(name)}">${escapeHTML(name)}</button>`).join('');
+    $('style-chips').querySelectorAll('[data-style]').forEach(button => button.addEventListener('click', () => {state.style=button.dataset.style; drawStyles(); updateCost();}));
+    $('custom-style').disabled=$('tier').value.startsWith('gemini-')===false || state.style!=='Custom';
+  }
+  function candidate() {
+    const tier=$('tier').value, gemini=tier.startsWith('gemini-');
+    const style=state.style==='Custom' ? $('custom-style').value.trim().replace(/\s+/g,' ').slice(0,200) : state.catalog.style_presets[state.style];
+    return {voice:gemini?`${tier}:${$('voice').value}`:$('voice').value, speed:gemini?1:Number($('speed').value), style_prompt:gemini?style:''};
+  }
+  function fullEstimate(post) {
+    const setting=candidate(), tier=$('tier').value;
+    const price=tier.startsWith('gemini-') ? state.catalog.gemini_prices_per_1m_chars[tier] : state.catalog.tiers.find(t=>t.id===tier)?.price_per_1m_chars;
+    return post ? post.chars / 1_000_000 * (price || 0) : 0;
+  }
+  function updateFullLabel() {
+    const post=state.row?.recent.find(item=>item.stamp===$('full-post').value);
+    $('render-full').textContent=`Render in full into the feed (${money(fullEstimate(post))})`;
+  }
+  let costSequence=0;
+  async function updateCost() {
+    if (!state.row || !candidate().voice || !Number.isFinite(candidate().speed)) return;
+    const sequence=++costSequence;
+    try { const cost=await api('/api/cost',{method:'POST',body:JSON.stringify({source:state.row.name,setting:candidate()})}); if(sequence===costSequence) $('would-cost').textContent=`${money(cost.cost_30d)} last 30 days · ${money(cost.cost_90d)} last 90 days`; }
+    catch(error) { if(sequence===costSequence) $('would-cost').textContent=error.message; }
+    updateFullLabel();
+  }
+  function drawPosts() {
+    const posts=state.row.recent;
+    const visible=posts.slice(0,3).concat(posts.slice(3).filter(post=>state.selected.has(post.stamp)));
+    $('post-choices').innerHTML=visible.map(post=>`<label class="post-choice"><input type="checkbox" value="${escapeHTML(post.stamp)}" ${state.selected.has(post.stamp)?'checked':''}>${escapeHTML(post.title)} <span class="muted small">${escapeHTML(post.published.slice(0,10))}</span></label>`).join('') || '<p class="muted">No recent posts.</p>';
+    $('post-choices').querySelectorAll('input').forEach(input=>input.addEventListener('change',()=>{ if(input.checked) { if(state.selected.size>=3) {input.checked=false; note('save-status','Choose no more than three posts.',true); return;} state.selected.add(input.value); } else state.selected.delete(input.value); drawPosts(); }));
+    $('older-posts').innerHTML='<option value="">Select a post…</option>'+posts.slice(3).filter(post=>!state.selected.has(post.stamp)).map(post=>`<option value="${escapeHTML(post.stamp)}">${escapeHTML(post.title)}</option>`).join('');
+    $('full-post').innerHTML=posts.map(post=>`<option value="${escapeHTML(post.stamp)}">${escapeHTML(post.title)}</option>`).join('');
+    $('render-previews').disabled=state.selected.size===0 || !$('voice').value;
+    $('render-full').disabled=posts.length===0 || !$('voice').value;
+    updateFullLabel();
+  }
+  function openEditor(row) {
+    state.row=row; state.selected=new Set(row.recent.slice(0,3).map(post=>post.stamp));
+    $('editor').classList.add('open'); $('edit-title').textContent=`Edit: ${row.name}`;
+    $('edit-subtitle').textContent=row.name==='Default'?'Used when no source rule matches.':`${row.posts} post${row.posts===1?'':'s'} in the past 90 days`;
+    $('tier').value=tierFor(row.setting);
+    populateVoice(row.setting.voice.includes(':')?row.setting.voice.split(':',2)[1]:row.setting.voice);
+    $('speed').value=row.setting.speed || 1;
+    state.style=Object.keys(state.catalog.style_presets).find(name=>name!=='Custom'&&state.catalog.style_presets[name]===row.setting.style_prompt) || 'Custom';
+    $('custom-style').value=state.style==='Custom'?row.setting.style_prompt:'';
+    drawStyles(); drawPosts(); $('preview-results').hidden=true; note('save-status',''); note('render-status',''); updateCost();
+    $('editor').scrollIntoView({behavior:'smooth',block:'start'});
+  }
+  function drawPreviews(results) {
+    $('preview-results').hidden=false;
+    $('preview-list').innerHTML=results.map(item=>`<div class="preview-row"><strong>${escapeHTML(item.title)}</strong><div class="muted small">${item.chars.toLocaleString()} chars · ${item.cached?'cached, $0.00':money(item.cost_usd)}</div><div class="players"><div><label>New preview</label><audio controls preload="none" src="${escapeHTML(item.url)}"></audio></div><div><label>Published episode</label>${item.published_url?`<audio controls preload="none" src="${escapeHTML(item.published_url)}"></audio>`:'<p class="muted">Not found</p>'}</div></div></div>`).join('');
+  }
+  async function renderPreviews() {
+    const button=$('render-previews'); button.disabled=true; note('save-status','Rendering previews…');
+    try { const results=await api('/api/preview',{method:'POST',body:JSON.stringify({source:state.row.name,setting:candidate(),stamps:[...state.selected]})}); drawPreviews(results); note('save-status',`Rendered ${results.length} preview${results.length===1?'':'s'}.`); }
+    catch(error) {note('save-status',error.message,true);} finally {button.disabled=false;}
+  }
+  async function save() {
+    const button=$('save'); button.disabled=true; note('save-status','Saving…');
+    const setting=candidate();
+    if(state.row.name==='Default') state.settings.default=setting;
+    else if(state.row.rule_index!==null) state.settings.rules[state.row.rule_index].setting=setting;
+    else {state.settings.rules.push({match_from:state.row.name,setting});}
+    try { await api('/api/settings',{method:'PUT',body:JSON.stringify(state.settings)}); note('save-status','Saved. The next pipeline run will use this setting.'); await load(); openEditor(state.rows.find(row=>row.name===state.row.name) || state.rows[0]); note('save-status','Saved.'); }
+    catch(error) {note('save-status',error.message,true);} finally {button.disabled=false;}
+  }
+  async function poll(job) {
+    for(;;) { await new Promise(resolve=>setTimeout(resolve,2000)); const status=await api(`/api/render/${encodeURIComponent(job)}`); if(status.status==='running') continue; note('render-status',status.status==='done'?`Published ${status.mp3}`:`Render failed: ${status.error}`,status.status==='failed'); break; }
+  }
+  async function renderFull() {
+    const post=state.row.recent.find(item=>item.stamp===$('full-post').value); if(!post) return;
+    const estimate=money(fullEstimate(post));
+    if(!confirm(`Render “${post.title}” in full into the feed? Estimated cost: ${estimate}.`)) return;
+    const button=$('render-full'); button.disabled=true; note('render-status',`Rendering ${post.chars.toLocaleString()} characters…`);
+    try { const result=await api('/api/render',{method:'POST',body:JSON.stringify({source:state.row.name,stamp:post.stamp,setting:candidate()})}); note('render-status',`Job running · ${post.chars.toLocaleString()} chars · estimated ${money(result.est_cost_usd)}`); await poll(result.job_id); }
+    catch(error) {note('render-status',error.message,true);} finally {button.disabled=false;}
+  }
+  async function load() {
+    [state.catalog,state.settings,state.rows]=await Promise.all([api('/api/catalog'),api('/api/settings'),api('/api/sources')]);
+    populateTier(); drawRows(); $('load-status').textContent=`${state.rows.length-1} sources`;
+  }
+  $('close-edit').addEventListener('click',()=>{$('editor').classList.remove('open');state.row=null;});
+  $('tier').addEventListener('change',()=>{populateVoice();drawStyles();updateCost();});
+  $('voice').addEventListener('change',updateCost); $('speed').addEventListener('input',updateCost);
+  $('custom-style').addEventListener('input',()=>{state.style='Custom';drawStyles();updateCost();});
+  $('older-posts').addEventListener('change',event=>{const stamp=event.target.value;if(!stamp)return;if(state.selected.size>=3)state.selected.delete(state.selected.values().next().value);state.selected.add(stamp);drawPosts();});
+  $('full-post').addEventListener('change',updateFullLabel);
+  $('render-previews').addEventListener('click',renderPreviews); $('save').addEventListener('click',save); $('render-full').addEventListener('click',renderFull);
+  load().catch(error=>{$('load-status').textContent=error.message;$('load-status').classList.add('error');});
+})();
+</script>
+</body>
+</html>
