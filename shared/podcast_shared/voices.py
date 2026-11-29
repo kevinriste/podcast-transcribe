@@ -6,6 +6,7 @@ import os
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from math import isclose
 from typing import Protocol
 
@@ -27,6 +28,8 @@ GEMINI_MODELS = {
     "gemini-2.5-flash-preview-tts": "Gemini 2.5 Flash",
     "gemini-2.5-pro-preview-tts": "Gemini 2.5 Pro",
     "gemini-3.1-flash-tts-preview": "Gemini 3.1 Flash",
+    "gemini-3.8-flash-tts": "Gemini 3.8 Flash",
+    "gemini-3.8-flash-lite-tts": "Gemini 3.8 Flash-Lite",
 }
 GEMINI_SPEAKERS = (
     "Achernar",
@@ -126,6 +129,13 @@ _GEMINI_AUDIO_PRICE = {
     "gemini-2.5-flash-preview-tts": 10.0,
     "gemini-2.5-pro-preview-tts": 20.0,
     "gemini-3.1-flash-tts-preview": 20.0,
+    # ai.google.dev/gemini-api/docs/pricing, checked 2026-11-29: Standard tier through 2026-12-31 (batch is half).
+    "gemini-3.8-flash-tts": 9.0,
+    "gemini-3.8-flash-lite-tts": 6.0,
+}
+# Announced price changes: model -> (first day, new price per 1M audio tokens). Flash-Lite's 2027 price isn't listed.
+_GEMINI_AUDIO_PRICE_FROM: dict[str, tuple[str, float]] = {
+    "gemini-3.8-flash-tts": ("2027-01-01", 18.0),
 }
 _CLASSIC = re.compile(r"^([a-z]{2,3})-([A-Za-z0-9]{2,4})-(.+)$")
 _TIERS = ("chirp3-hd", "chirp-hd", "standard", "wavenet", "neural2", "studio", "polyglot")
@@ -165,7 +175,7 @@ class GeminiModelClientLike(Protocol):
 
 
 def list_gemini_models(client: GeminiModelClientLike) -> list[str]:
-    """List seeded and AI Studio-listed TTS models, excluding Enterprise-only ids.
+    """List seeded and AI Studio-listed TTS models (AI Studio serves the 3.8 models too).
 
     Returns:
         The sorted model ids.
@@ -179,7 +189,7 @@ def list_gemini_models(client: GeminiModelClientLike) -> list[str]:
         name = getattr(model, "name", "")
         if isinstance(name, str):
             model_id = name.removeprefix("models/")
-            if "tts" in model_id and not model_id.startswith("gemini-3.8-"):
+            if "tts" in model_id:
                 models.add(model_id)
     return sorted(models)
 
@@ -255,7 +265,7 @@ def validate_setting(s: VoiceSetting) -> list[str]:
     return errors
 
 
-def gemini_cost_usd(model: str, chars: int, *, batch: bool) -> float:
+def gemini_cost_usd(model: str, chars: int, *, batch: bool, on: date | None = None) -> float:
     """Estimate Gemini audio output cost from characters and observed token ratio.
 
     Returns:
@@ -263,6 +273,9 @@ def gemini_cost_usd(model: str, chars: int, *, batch: bool) -> float:
 
     """
     price = _GEMINI_AUDIO_PRICE.get(model, 20.0)
+    change = _GEMINI_AUDIO_PRICE_FROM.get(model)
+    if change is not None and (on or datetime.now(tz=UTC).date()).isoformat() >= change[0]:
+        price = change[1]
     return max(0, chars) / 1_000_000 * tokens_per_char(model) * price * (0.5 if batch else 1.0)
 
 

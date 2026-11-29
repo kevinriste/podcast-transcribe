@@ -3,6 +3,7 @@
 # ruff: noqa: S101
 
 import base64
+from datetime import date
 from math import isclose
 from typing import override
 from unittest.mock import patch
@@ -171,6 +172,17 @@ def test_observed_gemini_ratio() -> None:
     assert abs(voices.tokens_per_char(model) - 1.5) < 1e-9
 
 
+def test_gemini_38_prices() -> None:
+    """3.8 models are offered and priced; Flash doubles from 2027-01-01."""
+    assert "gemini-3.8-flash-tts" in voices.GEMINI_MODELS
+    assert "gemini-3.8-flash-lite-tts" in voices.GEMINI_MODELS
+    ratio = voices.tokens_per_char("gemini-3.8-flash-tts")
+    december, january = date(2026, 12, 1), date(2027, 1, 1)
+    cost = voices.gemini_cost_usd
+    assert abs(cost("gemini-3.8-flash-tts", 1_000_000, batch=False, on=december) - 9.0 * ratio) < 1e-9
+    assert abs(cost("gemini-3.8-flash-tts", 1_000_000, batch=True, on=january) - 9.0 * ratio) < 1e-9
+
+
 if __name__ == "__main__":
     test_voice_catalog()
     test_validation_and_cost()
@@ -179,3 +191,4 @@ if __name__ == "__main__":
     test_effects_profile_fallback()
     test_gemini_prepends_style()
     test_observed_gemini_ratio()
+    test_gemini_38_prices()
