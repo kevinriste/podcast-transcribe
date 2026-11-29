@@ -75,6 +75,11 @@ def save_settings(
     with _save_lock:
         yaml = YAML(typ="rt")
         yaml.preserve_quotes = True
+        # Match the hand-written style: list items indented two spaces under their key.
+        yaml.map_indent = 2
+        yaml.sequence_indent = 4
+        yaml.sequence_dash_offset = 2
+        yaml.width = 4096
         old_bytes = path.read_bytes() if path.exists() else b""
         loaded: object = yaml.load(old_bytes.decode()) if old_bytes else CommentedMap()  # pyright: ignore[reportUnknownMemberType]
         if not is_json_object(loaded):
