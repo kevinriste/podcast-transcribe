@@ -1,0 +1,97 @@
+"""Preview and full-render orchestration checks without live synthesis."""
+
+# ruff: file-ignore[assert]
+
+import threading
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from podcast_shared import VoiceSetting
+from pydub import AudioSegment
+
+import render
+from archive_index import Post
+
+
+def _post(root: Path, text: str) -> Post:
+    path = root / "20261129-120000-Example.txt"
+    _ = path.write_text(f"META_FROM: Example\nMETA_TITLE: First\n\n{text}", encoding="utf-8")
+    return Post(path, "20261129-120000", "First", "Example", len(text), datetime(2026, 11, 29, tzinfo=UTC))
+
+
+def test_preview_text_cuts_at_sentence() -> None:
+    """Keep intro and end the body at a sentence within the limit."""
+    with TemporaryDirectory() as directory:
+        post = _post(Path(directory), "Example. First.\n\n" + "A sentence. " * 400)
+        result = render.preview_text(post)
+        assert result.startswith("Example. First.")
+        assert result.endswith(".")
+        assert len(result) <= 2_100
+
+
+def test_preview_cache_hit_skips_synthesis() -> None:
+    """A repeat preview costs zero and never calls the synthesis fake twice."""
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        post = _post(root, "Example. First.\n\nHello world.")
+        calls = 0
+
+        def fake_synth(text: str, setting: VoiceSetting) -> list[AudioSegment]:
+            nonlocal calls
+            _ = (text, setting)
+            calls += 1
+            return [AudioSegment.silent(duration=100)]
+
+        first = render.render_preview(post, VoiceSetting("en-US-Wavenet-F"), root / "cache", synth=fake_synth)
+        second = render.render_preview(post, VoiceSetting("en-US-Wavenet-F"), root / "cache", synth=fake_synth)
+        assert calls == 1
+        assert first.mp3 == second.mp3
+        assert second.cached is True
+        assert second.cost_usd == 0
+
+
+def test_preview_key_changes_with_speed() -> None:
+    """Speed changes invalidate the cached render."""
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        post = _post(root, "Example. First.\n\nHello world.")
+
+        def fake_synth(text: str, setting: VoiceSetting) -> list[AudioSegment]:
+            _ = (text, setting)
+            return [AudioSegment.silent(duration=100)]
+
+        first = render.render_preview(post, VoiceSetting("en-US-Wavenet-F"), root / "cache", synth=fake_synth)
+        second = render.render_preview(
+            post, VoiceSetting("en-US-Wavenet-F", speed=1.2), root / "cache", synth=fake_synth
+        )
+        assert first.key != second.key
+
+
+def test_full_render_single_flight() -> None:
+    """A second request while one render is active receives the same job id."""
+    with TemporaryDirectory() as directory:
+        post = _post(Path(directory), "Example. First.\n\nHello world.")
+        started = threading.Event()
+        release = threading.Event()
+
+        def fake_audition(path: Path, setting: VoiceSetting) -> Path:
+            _ = (path, setting)
+            started.set()
+            assert release.wait(timeout=5)
+            return Path(directory) / "rendered.mp3"
+
+        with patch.object(render, "audition_file", side_effect=fake_audition):
+            first = render.start_full_render(post, VoiceSetting("en-US-Wavenet-F"))
+            assert started.wait(timeout=5)
+            second = render.start_full_render(post, VoiceSetting("en-US-Wavenet-F"))
+            assert first == second
+            release.set()
+
+
+if __name__ == "__main__":
+    test_preview_text_cuts_at_sentence()
+    test_preview_cache_hit_skips_synthesis()
+    test_preview_key_changes_with_speed()
+    test_full_render_single_flight()

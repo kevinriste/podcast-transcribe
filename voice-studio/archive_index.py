@@ -63,14 +63,11 @@ def scan_sources(archive_dir: pathlib.Path, days: int = 90, now: datetime | None
         if not source or (stamp, title) in seen:
             continue
         raw_date = metadata.get("pub_date", "")
+        stamp_date = datetime.strptime(stamp, "%Y%m%d-%H%M%S").replace(tzinfo=UTC)
         try:
-            published = (
-                _aware(datetime.fromisoformat(raw_date))
-                if raw_date
-                else _aware(datetime.strptime(stamp, "%Y%m%d-%H%M%S"))
-            )  # ruff: ignore[call-datetime-strptime-without-zone]
+            published = _aware(datetime.fromisoformat(raw_date)) if raw_date else stamp_date
         except ValueError:
-            published = _aware(datetime.strptime(stamp, "%Y%m%d-%H%M%S"))  # ruff: ignore[call-datetime-strptime-without-zone]
+            published = stamp_date
         if published < cutoff or published > today + timedelta(days=1):
             continue
         seen.add((stamp, title))
