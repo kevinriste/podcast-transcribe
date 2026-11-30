@@ -1,7 +1,15 @@
 # ruff: file-ignore[assert]
 """Offline checks for voice discovery classification and reporting."""
 
-from discover_voices import ModelInfo, classify_models, group_tiers, is_speech_model, pricing_gaps, render_report
+from discover_voices import (
+    ModelInfo,
+    audio_seconds,
+    classify_models,
+    group_tiers,
+    is_speech_model,
+    pricing_gaps,
+    render_report,
+)
 
 
 def test_classification() -> None:
@@ -20,6 +28,7 @@ def test_tiers_and_gaps() -> None:
             ("en-US-Wavenet-A", "en-US"),
             ("en-US-Wavenet-B", "en-US"),
             ("en-GB-Chirp4-HD-A", "en-GB"),
+            ("Achernar", "en-US"),
         ]
     )
     assert [(row.name, row.locales) for row in tiers] == [
@@ -34,6 +43,16 @@ def test_tiers_and_gaps() -> None:
     assert "Add gemini-future-tts to GEMINI_MODELS" in report
 
 
+def test_pcm_duration() -> None:
+    """Read raw PCM length from the sample rate in the MIME type, defaulting to 24 kHz."""
+    one_second_24k = bytes(48000)
+    assert abs((audio_seconds(one_second_24k, "audio/L16;codec=pcm;rate=24000") or 0) - 1.0) < 1e-9
+    assert abs((audio_seconds(one_second_24k, "audio/pcm;rate=48000") or 0) - 0.5) < 1e-9
+    assert abs((audio_seconds(one_second_24k, "") or 0) - 1.0) < 1e-9
+    assert audio_seconds(one_second_24k, "audio/mpeg") is None
+
+
 if __name__ == "__main__":
     test_classification()
     test_tiers_and_gaps()
+    test_pcm_duration()

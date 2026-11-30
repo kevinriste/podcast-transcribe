@@ -42,6 +42,9 @@ class TierInfo:
     probe: dict[str, str] = field(default_factory=dict)
 
 
+SAMPLE = "Hello, and welcome to the show."
+
+
 def model_id(value: str) -> str:
     """Strip the API resource prefix from a model name."""
     return value.removeprefix("models/")
@@ -76,6 +79,8 @@ def group_tiers(items: list[tuple[str, str]]) -> list[TierInfo]:
     grouped: dict[str, TierInfo] = {}
     for name, locale in items:
         tier = tier_segment(name)
+        if tier == "other":
+            continue  # Bare speaker names ("Achernar") are Cloud's Gemini-TTS voices; this repo uses AI Studio for those.
         row = grouped.setdefault(tier, TierInfo(name=tier))
         row.locales[locale] = row.locales.get(locale, 0) + 1
         if not row.examples:
@@ -140,30 +145,33 @@ def discover_cloud(client: texttospeech.TextToSpeechClient) -> list[TierInfo]:
     return group_tiers(items)
 
 
-def _seconds(data: bytes, mime: str) -> float | None:
+def audio_seconds(data: bytes, mime: str) -> float | None:
+    """Length of returned audio: WAV header if present, else raw 16-bit mono PCM at the MIME rate."""
     if "wav" in mime:
         try:
             with wave.open(BytesIO(data)) as audio:
                 return audio.getnframes() / audio.getframerate()
         except (wave.Error, EOFError, ZeroDivisionError):
             return None
-    if "pcm" in mime or not mime:
-        return len(data) / 48000  # Gemini PCM: 24 kHz, signed 16-bit, mono.
+    lowered = mime.lower()
+    if "pcm" in lowered or "l16" in lowered or not mime:
+        rate = re.search(r"rate=(\d+)", lowered)
+        return len(data) / (2 * (int(rate.group(1)) if rate else 24000))  # Gemini PCM: signed 16-bit mono.
     return None
 
 
-def _gemini_call(client: genai.Client, model: str, text: str, config: types.SpeechConfig) -> str:
-    response = client.models.generate_content(
-        model=model,
-        contents=text,
-        config=types.GenerateContentConfig(response_modalities=["AUDIO"], speech_config=config),
-    )
+def _gemini_call(client: genai.Client, model: str, text: str | types.Content, config: types.SpeechConfig) -> str:
+    request = types.GenerateContentConfig(response_modalities=["AUDIO"], speech_config=config)
+    try:
+        response = client.models.generate_content(model=model, contents=text, config=request)
+    except genai.errors.ServerError:  # 500s are often transient; one retry keeps them out of the report.
+        response = client.models.generate_content(model=model, contents=text, config=request)
     candidates = response.candidates or []
     parts = candidates[0].content.parts if candidates and candidates[0].content else []
     audio = next((part.inline_data for part in (parts or []) if part.inline_data is not None), None)
     if audio is None or not audio.data:
         return "no audio returned"
-    seconds = _seconds(audio.data, audio.mime_type or "")
+    seconds = audio_seconds(audio.data, audio.mime_type or "")
     usage: object = response.usage_metadata
     tokens = _attr_int(usage, "candidates_tokens_count") or _attr_int(usage, "total_token_count")
     duration = f"{seconds:.2f}s" if seconds is not None else "duration unknown"
@@ -186,11 +194,25 @@ def probe_gemini(client: genai.Client, models: list[ModelInfo]) -> None:
                 ),
             ]
         )
-        cases = {
-            "prebuilt": ("Hi.", types.SpeechConfig(voice_config=prebuilt)),
-            "style": ("Speak softly: Hi.", types.SpeechConfig(voice_config=prebuilt)),
-            "multi_speaker": ("A: Hi. B: Hello.", types.SpeechConfig(multi_speaker_voice_config=multi)),
-            "language_code": ("Hi.", types.SpeechConfig(voice_config=prebuilt, language_code="en-US")),
+        tagged = types.Content(
+            role="user",
+            parts=[
+                types.Part(text=SAMPLE, speech_metadata=types.SpeechMetadata(speaker="A")),
+                types.Part(text="Glad to be here.", speech_metadata=types.SpeechMetadata(speaker="B")),
+            ],
+        )
+        styled = types.Content(
+            role="user", parts=[types.Part(text=SAMPLE, speech_metadata=types.SpeechMetadata(style="softly"))]
+        )
+        single = types.SpeechConfig(voice_config=prebuilt)
+        multi_config = types.SpeechConfig(multi_speaker_voice_config=multi)
+        cases: dict[str, tuple[str | types.Content, types.SpeechConfig]] = {
+            "prebuilt": (SAMPLE, single),
+            "style": (f"Say softly: {SAMPLE}", single),
+            "style_metadata": (styled, single),
+            "multi_speaker": (f"A: {SAMPLE}\nB: Glad to be here.", multi_config),
+            "multi_speaker_tagged": (tagged, multi_config),
+            "language_code": (SAMPLE, types.SpeechConfig(voice_config=prebuilt, language_code="en-US")),
         }
         for label, (sample, config) in cases.items():
             try:
@@ -206,7 +228,7 @@ def probe_gemini(client: genai.Client, models: list[ModelInfo]) -> None:
                 voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=speaker))
             )
             try:
-                active.probe[f"speaker:{speaker}"] = _gemini_call(client, active.name, "Hi.", config)
+                active.probe[f"speaker:{speaker}"] = _gemini_call(client, active.name, SAMPLE, config)
             except Exception as exc:  # ruff: ignore[blind-except]
                 active.probe[f"speaker:{speaker}"] = f"REJECTED {type(exc).__name__}: {exc}"
 
@@ -233,8 +255,8 @@ def probe_cloud(client: texttospeech.TextToSpeechClient, tiers: list[TierInfo]) 
                 )
                 if label == "markup":
                     content = texttospeech.SynthesisInput(markup="Hi.")
-                if label == "prompt":
-                    options["prompt"] = "calm"
+                if label == "prompt":  # Cloud's prompt is a SynthesisInput field, not an AudioConfig one.
+                    content = texttospeech.SynthesisInput(text="Hi.", prompt="Read this calmly.")
                 request = texttospeech.SynthesizeSpeechRequest(
                     input=content,
                     voice=texttospeech.VoiceSelectionParams(language_code=locale, name=name),
