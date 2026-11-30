@@ -42,7 +42,7 @@ def test_cast_parsing() -> None:
         _ = _load(f"default:\n  voice: {GEMINI}:Kore\n  cast:\n    asides: en-US-Wavenet-B\n")
     except ValueError as exc:
         error = str(exc)
-    assert "default.cast.asides" in error
+    assert "default: cast.asides" in error
 
 
 def test_gemini_cast_runs() -> None:

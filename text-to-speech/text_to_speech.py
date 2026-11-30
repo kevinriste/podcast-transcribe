@@ -140,10 +140,11 @@ class NarratorRule:
     def setting(self) -> VoiceSetting:
         """Return the normalized voice setting for this rule."""
         if self.engine in GEMINI_TTS_MODELS:
-            return VoiceSetting(f"{GEMINI_TTS_MODELS[self.engine]}:{self.voice}", self.style_prompt)
+            return VoiceSetting(f"{GEMINI_TTS_MODELS[self.engine]}:{self.voice}", self.style_prompt, cast=self.cast)
         if self.engine == "gemini":
-            return VoiceSetting(self.voice, self.style_prompt)
-        return VoiceSetting(self.voice if self.engine == "google" else DEFAULT_NARRATOR_VOICE, speed=self.speed)
+            return VoiceSetting(self.voice, self.style_prompt, cast=self.cast)
+        voice = self.voice if self.engine == "google" else DEFAULT_NARRATOR_VOICE
+        return VoiceSetting(voice, speed=self.speed, cast=self.cast)
 
 
 class NarratorEntry(TypedDict, total=False):
@@ -281,7 +282,8 @@ def _rule_from_entry(entry: dict[str, object], default_voice: str, label: str) -
     rule = NarratorRule(match_from, engine, rule_voice, style, float(speed), cast)
     if engine != "wavenet":
         errors.extend(f"{label}: {error}" for error in validate_setting(rule.setting))
-    errors.extend(validate_cast(rule.setting, cast, f"{label}.cast"))
+    if engine == "wavenet":  # validate_setting covers the cast for every other engine
+        errors.extend(f"{label}: {error}" for error in validate_cast(rule.setting, cast))
     if engine == "google" and voice.startswith("en-US-Chirp3-HD-") and voice.rsplit("-", 1)[-1] not in GEMINI_SPEAKERS:
         errors.append(f"{label}: unknown Chirp3-HD speaker in {voice}")
     return (None if errors else rule), errors

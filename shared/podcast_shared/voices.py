@@ -170,15 +170,6 @@ TTS_RETRY = retry.Retry(
 TTS_TIMEOUT = 300.0
 
 
-@dataclass(slots=True)
-class VoiceSetting:
-    """A narrator voice and its applicable controls."""
-
-    voice: str
-    style_prompt: str = ""
-    speed: float = 1.0
-
-
 MAX_CAST_QUOTES = 6
 
 
@@ -197,6 +188,16 @@ class Cast:
 
         """
         return bool(self.asides or self.quotes)
+
+
+@dataclass(slots=True)
+class VoiceSetting:
+    """A narrator voice and its applicable controls."""
+
+    voice: str
+    style_prompt: str = ""
+    speed: float = 1.0
+    cast: Cast = field(default_factory=Cast)
 
 
 def parse_cast(raw: object, label: str = "cast") -> tuple[Cast, list[str]]:
@@ -357,6 +358,7 @@ def validate_setting(s: VoiceSetting) -> list[str]:
         errors.append("style_prompt must be at most 200 characters")
     if model is None and s.style_prompt:
         errors.append("style_prompt only applies to Gemini")
+    errors.extend(validate_cast(s, s.cast))
     return errors
 
 

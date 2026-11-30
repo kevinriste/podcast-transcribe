@@ -30,6 +30,19 @@
 #   - match_from: Example Source
 #     voice: gemini-3.1-flash-tts-preview:Callirrhoe
 #     style_prompt: calm, warm and unhurried
+#
+# Optional cast: who reads embeds (footnotes, tweets, image descriptions) and
+# quoted passages. Cast voices must match the narrator's engine. Use classic ids
+# for a classic narrator, or speakers of the SAME Gemini model for a Gemini
+# narrator, so the episode stays one batch job. Each key is optional. Without
+# asides, a classic narrator's embeds use comment_voices.aside_voice and a
+# Gemini narrator reads them itself. Without quotes, a classic narrator gets
+# four voices of its own tier and a Gemini narrator reads quotes itself.
+#   - match_from: Another Source
+#     voice: gemini-3.8-flash-tts:Kore
+#     cast:
+#       asides: gemini-3.8-flash-tts:Storyteller 1
+#       quotes: [gemini-3.8-flash-tts:Puck, gemini-3.8-flash-tts:Leda]
 
 # Gemini prebuilt voice used when a rule has no voice of its own.
 default_voice: Sulafat

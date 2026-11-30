@@ -53,6 +53,7 @@
     .small { font-size:.85rem; }
     @media (max-width:760px) { .source-row { grid-template-columns:1fr auto; } .source-row .setting-summary { grid-column:1/-1; grid-row:2; } .form-grid, .two-col { grid-template-columns:1fr 1fr; } }
     @media (max-width:520px) { .form-grid, .two-col, .players { grid-template-columns:1fr; } main { padding:22px 12px 48px; } #editor { padding:17px; } .toolbar { display:block; } }
+  .cast-line{display:flex;gap:10px;align-items:flex-end;margin:.5rem 0}.cast-line .control{flex:1;margin:0}
   .voice-description{display:block;margin-top:.35rem;font-size:.85em;opacity:.75;line-height:1.35}
 </style>
 </head>
@@ -69,6 +70,11 @@
       <div><strong>Would have cost</strong><p id="would-cost" class="muted">—</p></div>
     </div>
     <fieldset id="style-field"><legend>Gemini style</legend><div id="style-chips" class="chips"></div><label class="control">Custom direction<input id="custom-style" type="text" maxlength="200" placeholder="How should this sound?"></label></fieldset>
+    <div id="cast-card" class="subcard"><h2>Cast</h2><p class="muted small">Who reads footnotes, tweets and image descriptions, and the passages the author quotes. With a Gemini narrator the cast uses the same model, so the episode stays one discounted batch job.</p>
+      <div class="cast-line"><label class="control">Footnotes &amp; embeds<select id="cast-asides"></select></label><button id="play-asides" type="button" aria-label="Hear the footnotes and embeds voice">▶ Hear</button></div>
+      <div><strong class="small">Quote voices</strong> <span id="quotes-note" class="muted small"></span><div id="cast-quotes"></div><button id="add-quote" type="button">Add a quote voice</button></div>
+      <audio id="cast-audio" controls preload="none" hidden></audio><p id="cast-status" class="notice" role="status"></p>
+    </div>
     <div class="two-col">
       <div class="subcard"><h2>Preview on past posts</h2><p class="muted small">Choose up to three. Replaying a cached preview is free.</p><div id="post-choices"></div><label class="control">Choose another post<select id="older-posts"><option value="">Select a post…</option></select></label><div class="actions"><button id="render-previews" type="button" class="primary">Render previews</button></div></div>
       <div class="subcard"><h2>Full episode</h2><p class="muted small">Publish one archived post into the feed with this setting.</p><label class="control">Post<select id="full-post"></select></label><div class="actions"><button id="render-full" type="button">Render in full</button></div><p id="render-status" class="notice" role="status"></p></div>
@@ -80,7 +86,7 @@
 <script>
 (() => {
   const $ = id => document.getElementById(id);
-  const state = { catalog:null, rows:[], settings:null, row:null, selected:new Set(), style:'None' };
+  const state = { catalog:null, rows:[], settings:null, row:null, selected:new Set(), style:'None', cast:{asides:'',quotes:[]} };
   const money = amount => `~$${Number(amount || 0).toFixed(2)}`;
   const escapeHTML = value => String(value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
   async function api(url, options={}) {
@@ -91,7 +97,11 @@
   function note(id, message, error=false) { const node=$(id); node.textContent=message; node.classList.toggle('error', error); }
   function settingSummary(setting) {
     const [model, speaker] = setting.voice.includes(':') ? setting.voice.split(':',2) : ['',setting.voice];
-    return model ? `${model} · ${speaker}${setting.style_prompt ? ` · “${setting.style_prompt}”` : ''}` : `${setting.voice} · ${setting.speed || 1}×`;
+    const cast=setting.cast||{}, extras=[];
+    if (cast.asides) extras.push(`footnotes ${cast.asides.split(':').pop()}`);
+    if ((cast.quotes||[]).length) extras.push(`${cast.quotes.length} quote voice${cast.quotes.length===1?'':'s'}`);
+    const castText = extras.length ? ` · cast: ${extras.join(', ')}` : '';
+    return (model ? `${model} · ${speaker}${setting.style_prompt ? ` · “${setting.style_prompt}”` : ''}` : `${setting.voice} · ${setting.speed || 1}×`) + castText;
   }
   function drawRows() {
     $('sources').innerHTML = state.rows.map((row, i) => `<div class="source-row"><div><div class="source-name">${escapeHTML(row.name)}</div><div class="source-detail">${row.posts} post${row.posts===1?'':'s'} in 90 days</div></div><div class="setting-summary">${escapeHTML(settingSummary(row.setting))}</div><div class="cost">${money(row.cost_30d)}/mo</div><button type="button" data-edit="${i}">Edit</button></div>`).join('');
@@ -132,6 +142,45 @@
     const info = $('tier').value.startsWith('gemini-') ? state.catalog.gemini_voice_info[$('voice').value] : null;
     $('voice-description').textContent = info ? `${info.persona}. ${info.description}` : '';
   }
+  function castGroups() {
+    const tier=$('tier').value;
+    if (tier.startsWith('gemini-')) {
+      const groups={};
+      (state.catalog.gemini_speakers_by_model[tier] || state.catalog.gemini_speakers).forEach(name => { const persona=state.catalog.gemini_voice_info[name]?.persona || 'Other'; (groups[persona] ||= []).push({id:`${tier}:${name}`, label:name}); });
+      return Object.keys(groups).sort().map(label => ({label, voices:groups[label]}));
+    }
+    return state.catalog.tiers.map(t => ({label:t.id, voices:(state.catalog.classic_voices[t.id]||[]).map(id => ({id, label:id}))}));
+  }
+  function castOptions(selected, defaultLabel) {
+    const groups=castGroups();
+    const head = defaultLabel===null ? '' : `<option value="">${escapeHTML(defaultLabel)}</option>`;
+    return head + groups.map(g => `<optgroup label="${escapeHTML(g.label)}">${g.voices.map(v => `<option value="${escapeHTML(v.id)}" ${v.id===selected?'selected':''}>${escapeHTML(v.label)}</option>`).join('')}</optgroup>`).join('');
+  }
+  function drawCast() {
+    const gemini=$('tier').value.startsWith('gemini-');
+    const valid=new Set(castGroups().flatMap(g => g.voices.map(v => v.id)));
+    const dropped=[state.cast.asides, ...state.cast.quotes].filter(v => v && !valid.has(v));
+    if (state.cast.asides && !valid.has(state.cast.asides)) state.cast.asides='';
+    state.cast.quotes=state.cast.quotes.filter(v => valid.has(v));
+    note('cast-status', dropped.length ? `Cleared ${dropped.join(', ')}: cast voices must match the narrator's ${gemini?'model':'engine'}.` : '', dropped.length>0);
+    $('cast-asides').innerHTML=castOptions(state.cast.asides, gemini ? 'Default (the narrator reads them)' : 'Default (the shared embed voice)');
+    $('quotes-note').textContent = state.cast.quotes.length ? '' : (gemini ? 'None: the narrator reads quotes.' : 'Automatic: four voices of the narrator’s type.');
+    $('cast-quotes').innerHTML=state.cast.quotes.map((voice,i) => `<div class="cast-line"><label class="control">Quote voice ${i+1}<select data-quote="${i}">${castOptions(voice, null)}</select></label><button type="button" data-play-quote="${i}" aria-label="Hear quote voice ${i+1}">▶ Hear</button><button type="button" data-remove-quote="${i}" aria-label="Remove quote voice ${i+1}">Remove</button></div>`).join('');
+    $('add-quote').disabled=state.cast.quotes.length>=6;
+    $('cast-quotes').querySelectorAll('[data-quote]').forEach(select => select.addEventListener('change', () => {state.cast.quotes[Number(select.dataset.quote)]=select.value;}));
+    $('cast-quotes').querySelectorAll('[data-remove-quote]').forEach(button => button.addEventListener('click', () => {state.cast.quotes.splice(Number(button.dataset.removeQuote),1); drawCast();}));
+    $('cast-quotes').querySelectorAll('[data-play-quote]').forEach(button => button.addEventListener('click', () => playCast('quotes', state.cast.quotes[Number(button.dataset.playQuote)], button)));
+  }
+  async function playCast(role, voice, button) {
+    if (!voice) { note('cast-status', role==='asides' ? 'Pick a footnotes voice first; Default isn’t sampled here.' : 'Pick a voice first.', true); return; }
+    button.disabled=true; note('cast-status','Rendering sample…');
+    try {
+      const stamp=[...state.selected][0] || '';
+      const result=await api('/api/cast-sample',{method:'POST',body:JSON.stringify({source:state.row.name,stamp,role,voice,speed:Number($('speed').value)||1})});
+      const audio=$('cast-audio'); audio.hidden=false; audio.src=result.url; void audio.play().catch(()=>{});
+      note('cast-status',`“${result.text.slice(0,140)}${result.text.length>140?'…':''}” · ${result.cached?'cached, $0.00':money(result.cost_usd)}`);
+    } catch(error) { note('cast-status',error.message,true); } finally { button.disabled=false; }
+  }
   function drawStyles() {
     $('style-chips').innerHTML=Object.keys(state.catalog.style_presets).map(name => `<button type="button" class="chip ${name===state.style?'active':''}" data-style="${escapeHTML(name)}">${escapeHTML(name)}</button>`).join('');
     $('style-chips').querySelectorAll('[data-style]').forEach(button => button.addEventListener('click', () => {state.style=button.dataset.style; drawStyles(); updateCost();}));
@@ -140,7 +189,7 @@
   function candidate() {
     const tier=$('tier').value, gemini=tier.startsWith('gemini-');
     const style=state.style==='Custom' ? $('custom-style').value.trim().replace(/\s+/g,' ').slice(0,200) : state.catalog.style_presets[state.style];
-    return {voice:gemini?`${tier}:${$('voice').value}`:$('voice').value, speed:gemini?1:Number($('speed').value), style_prompt:gemini?style:''};
+    return {voice:gemini?`${tier}:${$('voice').value}`:$('voice').value, speed:gemini?1:Number($('speed').value), style_prompt:gemini?style:'', cast:{asides:state.cast.asides, quotes:[...state.cast.quotes]}};
   }
   function fullEstimate(post) {
     const setting=candidate(), tier=$('tier').value;
@@ -178,6 +227,7 @@
     if (![...$('tier').options].some(option=>option.value===currentTier)) $('tier').add(new Option(`${currentTier} (not in live catalog)`,currentTier));
     $('tier').value=currentTier;
     populateVoice(row.setting.voice.includes(':')?row.setting.voice.split(':',2)[1]:row.setting.voice);
+    state.cast={asides:row.setting.cast?.asides||'', quotes:[...(row.setting.cast?.quotes||[])]}; drawCast();
     $('speed').value=row.setting.speed || 1;
     state.style=Object.keys(state.catalog.style_presets).find(name=>name!=='Custom'&&state.catalog.style_presets[name]===row.setting.style_prompt) || 'Custom';
     $('custom-style').value=state.style==='Custom'?row.setting.style_prompt:'';
@@ -218,7 +268,10 @@
     populateTier(); drawRows(); $('load-status').textContent=`${state.rows.length-1} sources`;
   }
   $('close-edit').addEventListener('click',()=>{$('editor').classList.remove('open');state.row=null;});
-  $('tier').addEventListener('change',()=>{populateVoice();drawStyles();updateCost();});
+  $('tier').addEventListener('change',()=>{populateVoice();drawCast();drawStyles();updateCost();});
+  $('cast-asides').addEventListener('change',()=>{state.cast.asides=$('cast-asides').value;});
+  $('play-asides').addEventListener('click',()=>playCast('asides',state.cast.asides,$('play-asides')));
+  $('add-quote').addEventListener('click',()=>{const narrator=candidate().voice; const pick=castGroups().flatMap(g=>g.voices).find(v=>v.id!==narrator&&!state.cast.quotes.includes(v.id)); if(pick){state.cast.quotes.push(pick.id); drawCast();}});
   $('voice').addEventListener('change',()=>{describeVoice();updateCost();}); $('speed').addEventListener('input',updateCost);
   $('custom-style').addEventListener('input',()=>{state.style='Custom';drawStyles();updateCost();});
   $('older-posts').addEventListener('change',event=>{const stamp=event.target.value;if(!stamp)return;if(state.selected.size>=3)state.selected.delete(state.selected.values().next().value);state.selected.add(stamp);drawPosts();});
