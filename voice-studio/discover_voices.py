@@ -45,6 +45,22 @@ class TierInfo:
 SAMPLE = "Hello, and welcome to the show."
 
 
+@dataclass(slots=True)
+class CatalogVoice:
+    """One prebuilt voice from the Gemini voice catalog (``client.voices.list``)."""
+
+    name: str
+    persona: str = ""
+    context: str = ""
+    gender: str = ""
+    description: str = ""
+
+
+def new_catalog_voices(found: list[CatalogVoice], known: set[str]) -> list[CatalogVoice]:
+    """Catalog voices that GEMINI_SPEAKERS does not offer yet, by persona then name."""
+    return sorted((v for v in found if v.name not in known), key=lambda v: (v.persona, v.name))
+
+
 def model_id(value: str) -> str:
     """Strip the API resource prefix from a model name."""
     return value.removeprefix("models/")
@@ -145,6 +161,27 @@ def discover_cloud(client: texttospeech.TextToSpeechClient) -> list[TierInfo]:
     return group_tiers(items)
 
 
+def discover_voice_catalog(client: genai.Client, language: str = "en-US") -> list[CatalogVoice]:
+    """Page through the prebuilt voices offered for one language."""
+    found: list[CatalogVoice] = []
+    token: str | None = None
+    while True:
+        page: object = client.voices.list(language_code=[language], type_=["prebuilt"], page_size=100, page_token=token)
+        for voice in getattr(page, "voices", None) or []:
+            found.append(
+                CatalogVoice(
+                    name=_attr_str(voice, "display_name"),
+                    persona=_attr_str(voice, "persona"),
+                    context=_attr_str(voice, "context"),
+                    gender=_attr_str(voice, "gender"),
+                    description=_attr_str(voice, "description"),
+                )
+            )
+        token = _attr_str(page, "next_page_token") or None
+        if token is None:
+            return found
+
+
 def audio_seconds(data: bytes, mime: str) -> float | None:
     """Length of returned audio: WAV header if present, else raw 16-bit mono PCM at the MIME rate."""
     if "wav" in mime:
@@ -179,8 +216,8 @@ def _gemini_call(client: genai.Client, model: str, text: str | types.Content, co
     return f"OK {duration}{ratio}"
 
 
-def probe_gemini(client: genai.Client, models: list[ModelInfo]) -> None:
-    """Try small synthesis configurations and the catalog speaker names."""
+def probe_gemini(client: genai.Client, models: list[ModelInfo], extra_voices: list[CatalogVoice]) -> None:
+    """Try small synthesis configurations, one catalog voice we lack, and the catalog speaker names."""
     prebuilt = types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Kore"))
     for item in models:
         if item.status == "GONE":
@@ -219,6 +256,18 @@ def probe_gemini(client: genai.Client, models: list[ModelInfo]) -> None:
                 item.probe[label] = _gemini_call(client, item.name, sample, config)
             except Exception as exc:  # ruff: ignore[blind-except]
                 item.probe[label] = f"REJECTED {type(exc).__name__}: {exc}"
+    if extra_voices:
+        for item in models:
+            if item.status == "GONE":
+                continue
+            name = extra_voices[0].name
+            config = types.SpeechConfig(
+                voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=name))
+            )
+            try:
+                item.probe[f"catalog_voice:{name}"] = _gemini_call(client, item.name, SAMPLE, config)
+            except Exception as exc:  # ruff: ignore[blind-except]
+                item.probe[f"catalog_voice:{name}"] = f"REJECTED {type(exc).__name__}: {exc}"
     active = next(
         (item for item in models if item.status != "GONE" and item.probe.get("prebuilt", "").startswith("OK")), None
     )
@@ -272,8 +321,11 @@ def probe_cloud(client: texttospeech.TextToSpeechClient, tiers: list[TierInfo]) 
                 tier.probe[label] = f"ERROR {type(exc).__name__}: {exc}"
 
 
-def render_report(models: list[ModelInfo], tiers: list[TierInfo], *, probed: bool) -> str:
+def render_report(
+    models: list[ModelInfo], tiers: list[TierInfo], *, probed: bool, extra_voices: list[CatalogVoice] | None = None
+) -> str:
     """Render an audit and concrete follow-up checklist."""
+    extra = extra_voices or []
     gaps = pricing_gaps(models, tiers)
     lines = ["# Voice discovery report", "", "## Gemini AI Studio models", ""]
     for item in models:
@@ -287,7 +339,13 @@ def render_report(models: list[ModelInfo], tiers: list[TierInfo], *, probed: boo
         if probed:
             lines.extend(f"- {key}: {value}" for key, value in item.probe.items())
         lines.append("")
-    lines.extend(["## Cloud TTS English tiers", ""])
+    lines.extend(["## Gemini voice catalog (en-US prebuilt voices not in GEMINI_SPEAKERS)", ""])
+    by_persona: dict[str, list[str]] = {}
+    for voice in extra:
+        by_persona.setdefault(voice.persona or "unspecified", []).append(voice.name)
+    lines.extend(f"- {persona} ({len(names)}): {', '.join(names)}" for persona, names in by_persona.items())
+    lines.extend([] if extra else ["- None"])
+    lines.extend(["", "## Cloud TTS English tiers", ""])
     for tier in tiers:
         flags = [
             x
@@ -318,6 +376,10 @@ def render_report(models: list[ModelInfo], tiers: list[TierInfo], *, probed: boo
             lines.append(
                 f"- [ ] Check whether {item.name} was retired or hidden by this key before removing it from GEMINI_MODELS."
             )
+    if extra:
+        lines.append(
+            f"- [ ] {len(extra)} catalog voices are missing from GEMINI_SPEAKERS; check the catalog_voice probe for which models accept them before offering them per model."
+        )
     for tier in tiers:
         if tier.name not in voices.CLASSIC_TIERS:
             lines.append(
@@ -342,8 +404,9 @@ def main() -> None:
     cloud = texttospeech.TextToSpeechClient()
     models = discover_gemini(gemini)
     tiers = discover_cloud(cloud)
+    extra = new_catalog_voices(discover_voice_catalog(gemini), set(voices.GEMINI_SPEAKERS))
     if probe:
-        probe_gemini(gemini, models)
+        probe_gemini(gemini, models, extra)
         probe_cloud(cloud, tiers)
     if json_path is not None:
         _ = json_path.write_text(
@@ -352,12 +415,13 @@ def main() -> None:
                     "models": [asdict(x) for x in models],
                     "tiers": [asdict(x) for x in tiers],
                     "pricing_gaps": pricing_gaps(models, tiers),
+                    "new_catalog_voices": [asdict(x) for x in extra],
                 },
                 indent=2,
             )
             + "\n"
         )
-    _ = sys.stdout.write(render_report(models, tiers, probed=probe))
+    _ = sys.stdout.write(render_report(models, tiers, probed=probe, extra_voices=extra))
 
 
 if __name__ == "__main__":

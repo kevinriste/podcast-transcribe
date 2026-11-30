@@ -2,11 +2,13 @@
 """Offline checks for voice discovery classification and reporting."""
 
 from discover_voices import (
+    CatalogVoice,
     ModelInfo,
     audio_seconds,
     classify_models,
     group_tiers,
     is_speech_model,
+    new_catalog_voices,
     pricing_gaps,
     render_report,
 )
@@ -52,7 +54,18 @@ def test_pcm_duration() -> None:
     assert audio_seconds(one_second_24k, "audio/mpeg") is None
 
 
+def test_catalog_voices() -> None:
+    """List catalog voices we do not offer, grouped by persona in the report."""
+    found = [CatalogVoice("Kore"), CatalogVoice("Zed", persona="Narrator"), CatalogVoice("Arlo", persona="Narrator")]
+    extra = new_catalog_voices(found, {"Kore"})
+    assert [v.name for v in extra] == ["Arlo", "Zed"]
+    report = render_report([], [], probed=False, extra_voices=extra)
+    assert "- Narrator (2): Arlo, Zed" in report
+    assert "2 catalog voices are missing from GEMINI_SPEAKERS" in report
+
+
 if __name__ == "__main__":
     test_classification()
     test_tiers_and_gaps()
     test_pcm_duration()
+    test_catalog_voices()
