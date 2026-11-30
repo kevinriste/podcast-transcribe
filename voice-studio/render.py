@@ -10,6 +10,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from podcast_shared import (
+    ASIDE_MARKER,
+    BLOCKQUOTE_MARKER,
     VoiceSetting,
     estimate_cost_usd,
     gemini_samples,
@@ -23,7 +25,7 @@ from podcast_shared import (
 from pydub import AudioSegment
 
 from archive_index import Post
-from pipeline import audition_file, strip_markers
+from pipeline import PAUSE_MS, assign_voice, audition_file, plan_article_utterances, strip_markers
 
 CACHE_LIMIT_BYTES = 500 * 1024 * 1024
 _cache_lock = threading.Lock()
@@ -43,21 +45,86 @@ class Preview:
     cached: bool
 
 
-def preview_text(post: Post, body_chars: int = 2000) -> str:
+CAST_FALLBACK = {
+    "asides": "Footnote 1: This is how footnotes, tweets and image descriptions will sound.",
+    "quotes": "This is how a passage the author quotes will sound, read in its own voice.",
+}
+
+
+def _sentences(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    prefix = text[:limit]
+    ends = list(re.finditer(r"[.!?](?=\s|$)", prefix))
+    return prefix[: ends[-1].end()] if ends else prefix
+
+
+def _is_marked(line: str) -> bool:
+    stripped = line.strip()
+    return stripped.startswith((BLOCKQUOTE_MARKER.strip(), ASIDE_MARKER.strip()))
+
+
+def preview_text(post: Post, body_chars: int = 2000, *, keep_markers: bool = False) -> str:
     """Take the cleaned intro plus complete sentences from the body.
 
+    With ``keep_markers`` the body excerpt starts just before the first quote or aside and keeps the markers, so
+    a cast preview has something for the cast to read.
+
     Returns:
-        Marker-free spoken text.
+        Spoken text (marker-free unless ``keep_markers``).
 
     """
     _, content = split_metadata(post.path.read_text(encoding="utf-8"))
     raw_intro, raw_body = split_intro(content)
-    intro, body = strip_markers(raw_intro).strip(), strip_markers(raw_body).strip()
-    if len(body) > body_chars:
-        prefix = body[:body_chars]
-        ends = list(re.finditer(r"[.!?](?=\s|$)", prefix))
-        body = prefix[: ends[-1].end()] if ends else prefix
+    intro = strip_markers(raw_intro).strip()
+    if keep_markers:
+        lines = [line for line in raw_body.splitlines() if line.strip()]
+        first = next((i for i, line in enumerate(lines) if _is_marked(line)), 0)
+        body = _sentences("\n".join(lines[max(0, first - 1) :]), body_chars)
+    else:
+        body = _sentences(strip_markers(raw_body).strip(), body_chars)
     return "\n\n".join(part for part in (intro, body) if part)
+
+
+def cast_sample_text(post: Post | None, role: str, limit: int = 500) -> str:
+    """Pick the post's first footnote/embed (``asides``) or quote (``quotes``), else a stock sentence.
+
+    Returns:
+        Marker-free text for a cast voice sample.
+
+    """
+    marker = (ASIDE_MARKER if role == "asides" else BLOCKQUOTE_MARKER).strip()
+    if post is not None:
+        _, content = split_metadata(post.path.read_text(encoding="utf-8"))
+        for line in content.splitlines():
+            stripped = line.strip()
+            if stripped.startswith(marker) and stripped[len(marker) :].strip():
+                return _sentences(stripped[len(marker) :].strip(), limit)
+    return CAST_FALLBACK.get(role, CAST_FALLBACK["quotes"])
+
+
+def synthesize_with_cast(
+    text: str, s: VoiceSetting, synth: Callable[[str, VoiceSetting], list[AudioSegment]] = synthesize
+) -> list[AudioSegment]:
+    """Read marked text the way the pipeline would with this cast, pausing between voices.
+
+    Roles the cast leaves unset are read by the narrator here; the pipeline gives unset classic asides its shared
+    embed voice and picks classic quote voices automatically.
+
+    Returns:
+        Audio segments in order.
+
+    """
+    pool = s.cast.quotes or [s.voice]
+    aside = s.cast.asides or s.voice
+    out: list[AudioSegment] = []
+    for utterance, who in plan_article_utterances(text):
+        voice = assign_voice(who, s.voice, pool, aside)
+        parts = synth(utterance, VoiceSetting(voice, s.style_prompt if voice == s.voice else "", s.speed))
+        if out and parts:
+            out.append(AudioSegment.silent(duration=PAUSE_MS))
+        out.extend(parts)
+    return out
 
 
 def _evict(cache_dir: pathlib.Path) -> None:
@@ -112,22 +179,45 @@ def render_preview(
     cache_dir: pathlib.Path,
     synth: Callable[[str, VoiceSetting], list[AudioSegment]] = synthesize,
 ) -> Preview:
-    """Synthesize a short excerpt once per text and setting.
+    """Synthesize a short excerpt once per text and setting, with the cast when one is set.
 
     Returns:
         Cache path, character count, and incurred list cost.
+
+    """
+    if s.cast:
+        text = preview_text(post, keep_markers=True)
+        return render_text(text, s, cache_dir, lambda marked, setting: synthesize_with_cast(marked, setting, synth))
+    return render_text(preview_text(post), s, cache_dir, synth)
+
+
+def render_text(
+    text: str,
+    s: VoiceSetting,
+    cache_dir: pathlib.Path,
+    synth: Callable[[str, VoiceSetting], list[AudioSegment]] = synthesize,
+) -> Preview:
+    """Synthesize text once per text and setting into the preview cache.
+
+    Returns:
+        Cache path, spoken character count, and incurred list cost.
 
     Raises:
         ValueError: If synthesis returned no audio.
 
     """
-    text = preview_text(post)
-    identity = json.dumps([text, s.voice, s.style_prompt, s.speed], ensure_ascii=False)
+    identity = json.dumps(
+        [text, s.voice, s.style_prompt, s.speed, s.cast.asides, s.cast.quotes]
+        if s.cast
+        else [text, s.voice, s.style_prompt, s.speed],
+        ensure_ascii=False,
+    )
     key = hashlib.sha256(identity.encode()).hexdigest()
+    spoken = len(strip_markers(text))
     path = cache_dir / f"{key}.mp3"
     with _cache_lock:
         if path.is_file():
-            return Preview(key, path, len(text), 0.0, cached=True)
+            return Preview(key, path, spoken, 0.0, cached=True)
         parts = synth(text, s)
         if not parts:
             msg = "synthesis returned no audio"
@@ -144,12 +234,12 @@ def render_preview(
             temp.unlink(missing_ok=True)
         _evict(cache_dir)
         _, model = parse_voice(s.voice)
-        if model is not None:
+        if model is not None and not s.cast:
             # Gemini bills a fixed 25 audio tokens per second, so each preview measures tokens per char.
             load_samples(cache_dir)
-            record_gemini_sample(model, len(text), len(audio) / 1000)
+            record_gemini_sample(model, spoken, len(audio) / 1000)
             _save_samples(cache_dir)
-    return Preview(key, path, len(text), estimate_cost_usd(s, len(text), batch=False), cached=False)
+    return Preview(key, path, spoken, estimate_cost_usd(s, spoken, batch=False), cached=False)
 
 
 def _run_job(job_id: str, post: Post, setting: VoiceSetting) -> None:

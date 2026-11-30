@@ -18,6 +18,7 @@ from podcast_shared import (
     GEMINI_VOICE_CATALOG,
     PRICES_PER_1M_CHARS,
     STYLE_PRESETS,
+    Cast,
     VoiceSetting,
     estimate_cost_usd,
     gemini_speakers,
@@ -26,15 +27,22 @@ from podcast_shared import (
     tier_of,
     validate_setting,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from archive_index import Post, Source, find_published, projected_cost, rule_for, scan_sources
 from config_io import SourceSetting, read_settings, save_settings
-from render import job_status, load_samples, render_preview, start_full_render
+from render import cast_sample_text, job_status, load_samples, render_preview, render_text, start_full_render
 
 app = FastAPI(title="Podcast Voice Studio")
 _voice_cache: tuple[float, dict[str, list[str]]] | None = None
 _model_cache: tuple[float, list[str]] | None = None
+
+
+class CastInput(BaseModel):
+    """Optional supporting voices: footnotes/embeds and quoted passages."""
+
+    asides: str = ""
+    quotes: list[str] = Field(default_factory=list)
 
 
 class SettingInput(BaseModel):
@@ -43,6 +51,7 @@ class SettingInput(BaseModel):
     voice: str
     style_prompt: str = ""
     speed: float = 1.0
+    cast: CastInput = Field(default_factory=CastInput)
 
     def setting(self) -> VoiceSetting:
         """Convert to the shared setting type.
@@ -51,7 +60,17 @@ class SettingInput(BaseModel):
             A voice setting.
 
         """
-        return VoiceSetting(self.voice, self.style_prompt, self.speed)
+        return VoiceSetting(self.voice, self.style_prompt, self.speed, Cast(self.cast.asides, list(self.cast.quotes)))
+
+
+class CastSampleInput(BaseModel):
+    """One cast voice to hear, reading the post's own footnote or quote when it has one."""
+
+    source: str
+    stamp: str = ""
+    role: str
+    voice: str
+    speed: float = 1.0
 
 
 class RuleInput(BaseModel):
@@ -154,10 +173,11 @@ def get_gemini_models() -> list[str]:
 def _validated(setting: SettingInput) -> VoiceSetting:
     selected = setting.setting()
     errors = validate_setting(selected)
-    if not errors and tier_of(selected.voice) in CLASSIC_TIERS:
+    classic = [selected.voice, selected.cast.asides, *selected.cast.quotes]
+    classic = [voice for voice in classic if voice and tier_of(voice) in CLASSIC_TIERS]
+    if not errors and classic:
         available = {name for voices in get_classic_voices().values() for name in voices}
-        if selected.voice not in available:
-            errors.append(f"Unknown Cloud TTS voice: {selected.voice}")
+        errors.extend(f"Unknown Cloud TTS voice: {voice}" for voice in classic if voice not in available)
     if errors:
         raise HTTPException(status_code=422, detail=errors)
     return selected
@@ -333,6 +353,32 @@ def preview(payload: PreviewInput) -> list[dict[str, object]]:
             }
         )
     return rows
+
+
+@app.post("/api/cast-sample")
+def cast_sample(payload: CastSampleInput) -> dict[str, object]:
+    """Render a short sample of one cast voice.
+
+    Returns:
+        The sample URL, the text read and its cost.
+
+    Raises:
+        HTTPException: If the role or voice is invalid.
+
+    """
+    if payload.role not in {"asides", "quotes"}:
+        raise HTTPException(status_code=422, detail="role must be asides or quotes")
+    gemini = ":" in payload.voice
+    setting = _validated(SettingInput(voice=payload.voice, speed=1.0 if gemini else payload.speed))
+    post = _post(_source(payload.source), payload.stamp) if payload.stamp else None
+    text = cast_sample_text(post, payload.role)
+    result = render_text(text, setting, _cache())
+    return {
+        "url": f"/audio/preview/{result.key}.mp3",
+        "text": text,
+        "cost_usd": result.cost_usd,
+        "cached": result.cached,
+    }
 
 
 @app.put("/api/settings")

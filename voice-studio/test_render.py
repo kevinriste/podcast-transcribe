@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from podcast_shared import VoiceSetting
+from podcast_shared import ASIDE_MARKER, BLOCKQUOTE_MARKER, Cast, VoiceSetting
 from pydub import AudioSegment
 
 import render
@@ -108,9 +108,46 @@ def test_gemini_preview_records_token_sample() -> None:
         assert saved[model]["seconds"] >= 2.0
 
 
+def test_cast_preview_reads_marked_passages_in_cast_voices() -> None:
+    """A cast preview starts near the first marker and gives each role its voice, with no style on the cast."""
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        body = (
+            "Example. First.\n\n"
+            + "Filler. " * 400
+            + f"\nLead in.\n{BLOCKQUOTE_MARKER}Quoted words.\n{ASIDE_MARKER}Footnote 1: x."
+        )
+        post = _post(root, body)
+        seen: list[tuple[str, str, str]] = []
+
+        def fake_synth(text: str, setting: VoiceSetting) -> list[AudioSegment]:
+            seen.append((text, setting.voice, setting.style_prompt))
+            return [AudioSegment.silent(duration=50)]
+
+        setting = VoiceSetting("m:Kore", "calm", cast=Cast("m:Arlo", ["m:Puck"]))
+        result = render.render_preview(post, setting, root / "cache", synth=fake_synth)
+        assert ("Quoted words.", "m:Puck", "") in seen
+        assert ("Footnote 1: x.", "m:Arlo", "") in seen
+        assert all(style == "calm" for _, voice, style in seen if voice == "m:Kore")
+        assert "Filler. Filler." not in " ".join(text for text, _, _ in seen)
+        assert BLOCKQUOTE_MARKER.strip() not in " ".join(text for text, _, _ in seen)
+        assert result.cached is False
+
+
+def test_cast_sample_text() -> None:
+    """Use the post's own footnote or quote, else a stock sentence."""
+    with TemporaryDirectory() as directory:
+        post = _post(Path(directory), f"Intro.\n{ASIDE_MARKER}Footnote 2: real note.\n{BLOCKQUOTE_MARKER}A real quote.")
+        assert render.cast_sample_text(post, "asides") == "Footnote 2: real note."
+        assert render.cast_sample_text(post, "quotes") == "A real quote."
+        assert render.cast_sample_text(None, "asides") == render.CAST_FALLBACK["asides"]
+
+
 if __name__ == "__main__":
     test_preview_text_cuts_at_sentence()
     test_preview_cache_hit_skips_synthesis()
     test_preview_key_changes_with_speed()
     test_full_render_single_flight()
     test_gemini_preview_records_token_sample()
+    test_cast_preview_reads_marked_passages_in_cast_voices()
+    test_cast_sample_text()

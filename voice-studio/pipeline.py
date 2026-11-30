@@ -12,11 +12,25 @@ if str(tts_dir) not in sys.path:
     sys.path.insert(0, str(tts_dir))
 
 from audition import audition_file  # ruff: ignore[module-import-not-at-top-of-file]
-from multivoice import strip_markers  # ruff: ignore[module-import-not-at-top-of-file]
+from multivoice import (  # ruff: ignore[module-import-not-at-top-of-file]
+    PAUSE_MS,
+    assign_voice,
+    plan_article_utterances,
+    strip_markers,
+)
 from text_to_speech import (  # ruff: ignore[module-import-not-at-top-of-file]
     NarratorRule,
     load_narrator_config,
     resolve_narrator,
 )
 
-__all__ = ["NarratorRule", "audition_file", "load_narrator_config", "resolve_narrator", "strip_markers"]
+__all__ = [
+    "PAUSE_MS",
+    "NarratorRule",
+    "assign_voice",
+    "audition_file",
+    "load_narrator_config",
+    "plan_article_utterances",
+    "resolve_narrator",
+    "strip_markers",
+]

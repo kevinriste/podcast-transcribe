@@ -111,9 +111,51 @@ def test_page_and_preview_with_fake_render() -> None:
         assert raw[0].get("cached") is False
 
 
+def test_settings_put_rejects_mixed_engine_cast() -> None:
+    """A classic cast voice on a Gemini narrator is refused and the file is untouched."""
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        config = _tree(root)
+        before = config.read_bytes()
+        default = {"voice": "gemini-3.8-flash-tts:Kore", "cast": {"asides": "en-US-Wavenet-B"}}
+        with patch.dict(os.environ, {"PIPELINE_ROOT": str(root)}), TestClient(studio.app) as client:
+            response = client.put("/api/settings", json={"default": default, "rules": []})
+        assert response.status_code == 422
+        assert config.read_bytes() == before
+
+
+def test_cast_sample_endpoint() -> None:
+    """Render a cast voice sample through the preview cache."""
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        _ = _tree(root)
+        rendered: list[str] = []
+
+        def fake_render(text: str, setting: object, cache: Path) -> Preview:
+            _ = setting
+            rendered.append(text)
+            return Preview("k", cache / "k.mp3", len(text), 0.01, cached=False)
+
+        with (
+            patch.dict(os.environ, {"PIPELINE_ROOT": str(root)}),
+            patch.object(studio, "render_text", fake_render),
+            TestClient(studio.app) as client,
+        ):
+            ok = client.post(
+                "/api/cast-sample",
+                json={"source": "Example", "role": "asides", "voice": "gemini-3.8-flash-tts:Arlo"},
+            )
+            bad = client.post("/api/cast-sample", json={"source": "Example", "role": "x", "voice": "m:Kore"})
+        assert ok.status_code == 200
+        assert rendered
+        assert bad.status_code == 422
+
+
 if __name__ == "__main__":
     test_sources_lists_default_and_source()
     test_preview_rejects_unknown_voice_422()
     test_settings_put_invalid_422_file_unchanged()
     test_published_audio_rejects_traversal()
     test_page_and_preview_with_fake_render()
+    test_settings_put_rejects_mixed_engine_cast()
+    test_cast_sample_endpoint()

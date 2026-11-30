@@ -46,7 +46,18 @@ def _entry(setting: VoiceSetting, *, match_from: str = "") -> CommentedMap:
         entry["style_prompt"] = setting.style_prompt
     if not isclose(setting.speed, 1.0):
         entry["speed"] = setting.speed
+    if setting.cast:
+        entry["cast"] = _cast_entry(setting)
     return entry
+
+
+def _cast_entry(setting: VoiceSetting) -> CommentedMap:
+    cast = CommentedMap()
+    if setting.cast.asides:
+        cast["asides"] = setting.cast.asides
+    if setting.cast.quotes:
+        cast["quotes"] = list(setting.cast.quotes)
+    return cast
 
 
 def _update_entry(target: dict[str, object], setting: VoiceSetting, *, match_from: str = "") -> None:
@@ -57,7 +68,9 @@ def _update_entry(target: dict[str, object], setting: VoiceSetting, *, match_fro
         desired["style_prompt"] = setting.style_prompt
     if not isclose(setting.speed, 1.0):
         desired["speed"] = setting.speed
-    for key in ("engine", "match_from", "voice", "style", "style_prompt", "speed"):
+    if setting.cast:
+        desired["cast"] = _cast_entry(setting)
+    for key in ("engine", "match_from", "voice", "style", "style_prompt", "speed", "cast"):
         if key not in desired:
             _ = target.pop(key, None)
     target.update(desired)
