@@ -16,7 +16,7 @@ import pathlib
 import re
 import shutil
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TypedDict
 
@@ -26,6 +26,7 @@ from google.cloud import texttospeech
 from google.genai import types as genai_types
 from podcast_shared import (
     GEMINI_SPEAKERS,
+    Cast,
     VoiceSetting,
     apply_id3_tags,
     generate_summary,
@@ -34,15 +35,17 @@ from podcast_shared import (
     is_json_object,
     listening_speed,
     listening_time_phrase,
+    parse_cast,
     pub_date_from_filename,
     send_gotify_notification,
     set_file_pub_date,
     split_intro,
     split_metadata,
     tier_of,
+    validate_cast,
     validate_setting,
 )
-from podcast_shared.voices import synthesize
+from podcast_shared.voices import parse_voice, synthesize
 from pydub import AudioSegment
 
 from multivoice import (
@@ -51,6 +54,7 @@ from multivoice import (
     PAUSE_MS,
     TTS_RETRY,
     TTS_TIMEOUT,
+    assign_voice,
     is_tts_outage,
     parse_segments,
     plan_article_utterances,
@@ -130,6 +134,7 @@ class NarratorRule:
     voice: str
     style_prompt: str
     speed: float = 1.0
+    cast: Cast = field(default_factory=Cast)
 
     @property
     def setting(self) -> VoiceSetting:
@@ -149,6 +154,7 @@ class NarratorEntry(TypedDict, total=False):
     voice: str
     style_prompt: str
     speed: float
+    cast: dict[str, object]
 
 
 class CommentVoicesConfig(TypedDict, total=False):
@@ -231,6 +237,8 @@ class BatchState(TypedDict, total=False):
     # Leading requests that hold the author/title intro; the listening time goes after them.
     intro_chunks: int
     style_prompt: str
+    # Speaker per request, when a cast voices some chunks; a pause goes wherever it changes.
+    chunk_voices: list[str]
 
 
 def _rule_from_entry(entry: dict[str, object], default_voice: str, label: str) -> tuple[NarratorRule | None, list[str]]:
@@ -268,9 +276,12 @@ def _rule_from_entry(entry: dict[str, object], default_voice: str, label: str) -
         rule_voice = voice
     if engine not in {"wavenet", "google", "gemini", *GEMINI_TTS_MODELS}:
         errors.append(f"{label}: unknown engine {engine}")
-    rule = NarratorRule(match_from, engine, rule_voice, style, float(speed))
+    cast, cast_errors = parse_cast(entry.get("cast"), f"{label}.cast")
+    errors.extend(cast_errors)
+    rule = NarratorRule(match_from, engine, rule_voice, style, float(speed), cast)
     if engine != "wavenet":
         errors.extend(f"{label}: {error}" for error in validate_setting(rule.setting))
+    errors.extend(validate_cast(rule.setting, cast, f"{label}.cast"))
     if engine == "google" and voice.startswith("en-US-Chirp3-HD-") and voice.rsplit("-", 1)[-1] not in GEMINI_SPEAKERS:
         errors.append(f"{label}: unknown Chirp3-HD speaker in {voice}")
     return (None if errors else rule), errors
@@ -579,30 +590,63 @@ def synthesize_gemini_phrase(text: str, model: str, voice: str, style_prompt: st
     return join_segments(synthesize_wavenet(text))
 
 
-def submit_gemini_batch(incoming_filename: pathlib.Path, intro: str, body: str, rule: NarratorRule) -> None:
+def gemini_cast_runs(plan: list[tuple[str, str]], narrator: str, cast: Cast) -> list[tuple[str, str]]:
+    """Assign Gemini speakers to a multi-voice plan and merge neighbours that share one.
+
+    Without cast quote voices, quotes stay in the narrator's voice; without an asides voice, so do asides.
+
+    Returns:
+        Ordered ``(text, speaker)`` runs.
+
+    """
+    pool = [parse_voice(voice)[0] for voice in cast.quotes] or [narrator]
+    aside = parse_voice(cast.asides)[0] if cast.asides else narrator
+    runs: list[tuple[str, str]] = []
+    for text, who in plan:
+        speaker = assign_voice(who, narrator, pool, aside)
+        if runs and runs[-1][1] == speaker:
+            runs[-1] = (f"{runs[-1][0]}\n{text}", speaker)
+        else:
+            runs.append((text, speaker))
+    return runs
+
+
+def submit_gemini_batch(
+    incoming_filename: pathlib.Path,
+    intro: str,
+    body: str,
+    rule: NarratorRule,
+    plan: list[tuple[str, str]] | None = None,
+) -> None:
     """Submit one Gemini Batch API TTS job for a text file and park the file in batch-pending/.
+
+    With a multi-voice ``plan`` (the rule has a cast and the body has quotes or asides), each run is chunked and
+    voiced on its own, all in the narrator's model; the style prompt applies to narrator chunks only.
 
     Raises:
         RuntimeError: If the created batch job has no name to poll by.
 
     """
     name = incoming_filename.stem
+    gemini_voice = rule.setting.voice.split(":", 1)[1]
     # The intro is chunked on its own so its audio ends where the listening time goes.
     intro_chunks = chunk_text(intro, GEMINI_MIN_STEP_BYTES, GEMINI_MAX_STEP_BYTES)
-    chunks = intro_chunks + chunk_text(body, GEMINI_MIN_STEP_BYTES, GEMINI_MAX_STEP_BYTES)
-    gemini_voice = rule.setting.voice.split(":", 1)[1]
-    generate_config = _gemini_speech_config(gemini_voice)
+    runs = gemini_cast_runs(plan, gemini_voice, rule.cast) if plan else [(body, gemini_voice)]
+    voiced = [(chunk, gemini_voice) for chunk in intro_chunks] + [
+        (chunk, speaker)
+        for text, speaker in runs
+        for chunk in chunk_text(text, GEMINI_MIN_STEP_BYTES, GEMINI_MAX_STEP_BYTES)
+    ]
+
+    def styled(chunk: str, speaker: str) -> str:
+        return f"{rule.style_prompt}\n\n{chunk}" if rule.style_prompt and speaker == gemini_voice else chunk
+
     requests = [
         genai_types.InlinedRequest(
-            contents=[
-                genai_types.Content(
-                    role="user",
-                    parts=[genai_types.Part(text=f"{rule.style_prompt}\n\n{chunk}" if rule.style_prompt else chunk)],
-                )
-            ],
-            config=generate_config,
+            contents=[genai_types.Content(role="user", parts=[genai_types.Part(text=styled(chunk, speaker))])],
+            config=_gemini_speech_config(speaker),
         )
-        for chunk in chunks
+        for chunk, speaker in voiced
     ]
     client = get_gemini_client()
     model = GEMINI_TTS_MODELS.get(rule.engine, rule.setting.voice.split(":", 1)[0])
@@ -619,7 +663,7 @@ def submit_gemini_batch(incoming_filename: pathlib.Path, intro: str, body: str, 
     pending_dir.mkdir(exist_ok=True)
     held_txt = pending_dir / incoming_filename.name
     _ = incoming_filename.rename(held_txt)
-    state = {
+    state: BatchState = {
         "job_name": job.name,
         "engine": rule.engine,
         "model": model,
@@ -629,9 +673,28 @@ def submit_gemini_batch(incoming_filename: pathlib.Path, intro: str, body: str, 
         "intro_chunks": len(intro_chunks),
         "style_prompt": rule.style_prompt,
     }
+    if plan:
+        state["chunk_voices"] = [speaker for _, speaker in voiced]
     state_path = pending_dir / f"{name}.json"
     _ = state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
     logging.info("Batch job %s submitted; state written to %s", job.name, state_path)
+
+
+def with_voice_change_pauses(segments: list[AudioSegment], chunk_voices: list[str]) -> list[AudioSegment]:
+    """Put a ``PAUSE_MS`` silence between batch chunks wherever the speaker changes.
+
+    Returns:
+        The segments with pauses; unchanged when there is no per-chunk voice list (single-voice jobs).
+
+    """
+    if len(chunk_voices) != len(segments):
+        return segments
+    out: list[AudioSegment] = []
+    for index, segment in enumerate(segments):
+        if index and chunk_voices[index] != chunk_voices[index - 1]:
+            out.append(AudioSegment.silent(duration=PAUSE_MS))
+        out.append(segment)
+    return out
 
 
 def decode_batch_audio(job: genai_types.BatchJob) -> DecodedBatch | None:
@@ -742,10 +805,13 @@ def _collect_batch_job(client: genai.Client, pending_dir: pathlib.Path, state_pa
             record_usage_stats(name, state, decoded)
             intro_count = state.get("intro_chunks", 0)
             model, voice, style_prompt = state.get("model", ""), state.get("voice", ""), state.get("style_prompt", "")
+            chunk_voices = state.get("chunk_voices", [])
+            body_segments = with_voice_change_pauses(decoded.segments[intro_count:], chunk_voices[intro_count:])
             segments = with_listening_time(
                 decoded.segments[:intro_count],
-                decoded.segments[intro_count:],
+                body_segments,
                 lambda phrase: synthesize_gemini_phrase(phrase, model, voice, style_prompt),
+                PAUSE_MS if chunk_voices else 0,
             )
     if segments is None:
         logging.error("Batch job %s ended in state %s; falling back to Wavenet", job_name, job.state)
@@ -1069,6 +1135,10 @@ def text_to_speech(incoming_filename: str | pathlib.Path, rules: list[NarratorRu
                     for voice in catalog.voices
                     if tier_of(voice.name) == tier_of(narrator_voice) and voice.name != narrator_voice
                 )[:4] or [narrator_voice]
+        if rule.cast.quotes:
+            quote_pool = rule.cast.quotes
+        if rule.cast.asides:
+            aside_voice = rule.cast.asides
         body_segments = render_utterances(plan, narrator_voice, quote_pool, aside_voice, rule.speed)
         if body_segments:
 
@@ -1087,8 +1157,13 @@ def text_to_speech(incoming_filename: str | pathlib.Path, rules: list[NarratorRu
         logging.error("No audio for multi-voice article %s; falling back to single voice", incoming_path.name)
         send_gotify_notification("Article multi-voice failed", f"Falling back to single voice for {incoming_path.name}")
     if rule.engine in GEMINI_TTS_MODELS or rule.engine == "gemini":
-        logging.info("Routing %s to %s (voice %s)", incoming_path.name, rule.engine, rule.voice)
-        submit_gemini_batch(incoming_path, intro, body, rule)
+        cast_plan = plan_article_utterances(raw_body) if rule.cast else None
+        if cast_plan is not None and all(speaker == "NARRATOR" for _, speaker in cast_plan):
+            cast_plan = None
+        logging.info(
+            "Routing %s to %s (voice %s%s)", incoming_path.name, rule.engine, rule.voice, " + cast" if cast_plan else ""
+        )
+        submit_gemini_batch(incoming_path, intro, body, rule, cast_plan)
         return
     if rule.engine == "google":
         segments = with_listening_time(

@@ -5,7 +5,7 @@ import io
 import os
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from math import isclose
 from typing import Protocol
@@ -24,6 +24,7 @@ from google.genai.interactions import Interaction
 from pydub import AudioSegment
 
 from podcast_shared.gemini_voices import GEMINI_VOICE_CATALOG
+from podcast_shared.json_narrow import is_json_array, is_json_object
 
 CLASSIC_TIERS = ("standard", "wavenet", "neural2", "studio", "chirp-hd", "chirp3-hd")
 GEMINI_MODELS = {
@@ -176,6 +177,80 @@ class VoiceSetting:
     voice: str
     style_prompt: str = ""
     speed: float = 1.0
+
+
+MAX_CAST_QUOTES = 6
+
+
+@dataclass(slots=True)
+class Cast:
+    """Optional supporting voices for a narrator: footnotes/embeds (asides) and quoted passages."""
+
+    asides: str = ""
+    quotes: list[str] = field(default_factory=list)
+
+    def __bool__(self) -> bool:
+        """Whether any cast voice is set.
+
+        Returns:
+            True when asides or quote voices are configured.
+
+        """
+        return bool(self.asides or self.quotes)
+
+
+def parse_cast(raw: object, label: str = "cast") -> tuple[Cast, list[str]]:
+    """Read a narrators.yaml ``cast:`` mapping (``asides``, ``quotes``); None or absent means no cast.
+
+    Returns:
+        The cast and any shape errors.
+
+    """
+    if raw is None:
+        return Cast(), []
+    if not is_json_object(raw):
+        return Cast(), [f"{label} must be a mapping"]
+    errors: list[str] = []
+    unknown = sorted(key for key in raw if key not in {"asides", "quotes"})
+    if unknown:
+        errors.append(f"{label}: unknown keys {', '.join(unknown)}")
+    asides = raw.get("asides", "")
+    if not isinstance(asides, str):
+        errors.append(f"{label}.asides must be a voice id")
+        asides = ""
+    raw_quotes = raw.get("quotes", [])
+    quotes = [q for q in raw_quotes if isinstance(q, str)] if is_json_array(raw_quotes) else []
+    if not is_json_array(raw_quotes) or len(quotes) != len(raw_quotes):
+        errors.append(f"{label}.quotes must be a list of voice ids")
+    return Cast(asides, quotes), errors
+
+
+def validate_cast(narrator: VoiceSetting, cast: Cast, label: str = "cast") -> list[str]:
+    """Check that cast voices share the narrator's engine (a Gemini cast also shares its model).
+
+    A Gemini episode is one batch job, and a batch has one model, so Gemini cast voices must be speakers of the
+    narrator's model. Classic cast voices may come from any classic tier.
+
+    Returns:
+        All detected errors.
+
+    """
+    errors: list[str] = []
+    if len(cast.quotes) > MAX_CAST_QUOTES:
+        errors.append(f"{label}.quotes allows at most {MAX_CAST_QUOTES} voices")
+    _, model = parse_voice(narrator.voice)
+    roles = [(f"{label}.asides", cast.asides)] if cast.asides else []
+    roles += [(f"{label}.quotes[{i}]", voice) for i, voice in enumerate(cast.quotes)]
+    for role, voice in roles:
+        speaker, cast_model = parse_voice(voice)
+        if model is None:
+            if cast_model is not None or tier_of(voice) == "other":
+                errors.append(f"{role}: {voice} is not a classic voice id (the narrator is a classic voice)")
+        elif cast_model != model:
+            errors.append(f"{role}: {voice} must be a {model} speaker, like the narrator")
+        elif speaker not in gemini_speakers(model):
+            errors.append(f"{role}: unknown speaker {speaker} for {model}")
+    return errors
 
 
 class ModelsLike(Protocol):

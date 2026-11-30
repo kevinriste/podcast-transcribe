@@ -196,6 +196,35 @@ def test_catalog_speakers_per_model() -> None:
     ]
 
 
+def test_cast_validation() -> None:
+    """Cast voices must share the narrator's engine, and a Gemini cast its model."""
+    classic = voices.VoiceSetting("en-US-Chirp3-HD-Charon")
+    gemini = voices.VoiceSetting("gemini-3.8-flash-tts:Kore")
+    assert voices.validate_cast(classic, voices.Cast("en-US-Wavenet-B", ["en-US-Chirp3-HD-Puck"])) == []
+    assert voices.validate_cast(gemini, voices.Cast("gemini-3.8-flash-tts:Storyteller 1")) == []
+    assert voices.validate_cast(classic, voices.Cast("gemini-3.8-flash-tts:Kore")) == [
+        "cast.asides: gemini-3.8-flash-tts:Kore is not a classic voice id (the narrator is a classic voice)"
+    ]
+    assert voices.validate_cast(gemini, voices.Cast(quotes=["gemini-3.1-flash-tts-preview:Puck"])) == [
+        "cast.quotes[0]: gemini-3.1-flash-tts-preview:Puck must be a gemini-3.8-flash-tts speaker, like the narrator"
+    ]
+    assert voices.validate_cast(gemini, voices.Cast(quotes=["en-US-Wavenet-B"])) != []
+    assert voices.validate_cast(gemini, voices.Cast("gemini-3.8-flash-tts:Nobody")) == [
+        "cast.asides: unknown speaker Nobody for gemini-3.8-flash-tts"
+    ]
+    assert voices.validate_cast(classic, voices.Cast(quotes=["en-US-Wavenet-A"] * 7)) == [
+        "cast.quotes allows at most 6 voices"
+    ]
+    assert voices.parse_cast(None) == (voices.Cast(), [])
+    assert voices.parse_cast({"asides": "en-US-Wavenet-B", "quotes": ["en-US-Wavenet-A"]}) == (
+        voices.Cast("en-US-Wavenet-B", ["en-US-Wavenet-A"]),
+        [],
+    )
+    assert voices.parse_cast({"quote": []})[1] == ["cast: unknown keys quote"]
+    assert voices.parse_cast("x")[1] == ["cast must be a mapping"]
+    assert not voices.Cast()
+
+
 if __name__ == "__main__":
     test_voice_catalog()
     test_validation_and_cost()
@@ -206,3 +235,4 @@ if __name__ == "__main__":
     test_observed_gemini_ratio()
     test_gemini_38_prices()
     test_catalog_speakers_per_model()
+    test_cast_validation()
