@@ -10,6 +10,7 @@ from discover_voices import (
     is_speech_model,
     new_catalog_voices,
     pricing_gaps,
+    render_catalog_module,
     render_report,
 )
 
@@ -61,7 +62,16 @@ def test_catalog_voices() -> None:
     assert [v.name for v in extra] == ["Arlo", "Zed"]
     report = render_report([], [], probed=False, extra_voices=extra)
     assert "- Narrator (2): Arlo, Zed" in report
-    assert "2 catalog voices are missing from GEMINI_SPEAKERS" in report
+    assert "2 catalog voices are missing from gemini_voices.py" in report
+
+
+def test_catalog_module() -> None:
+    """The emitted module compiles and lists the voices by name with their labels."""
+    zed = CatalogVoice("Zed", persona="Narrator", gender="male", pitch="low", description="It's warm.")
+    source = render_catalog_module([zed, CatalogVoice("Arlo")])
+    _ = compile(source, "gemini_voices.py", "exec")
+    assert source.index("GeminiVoice('Arlo'") < source.index("GeminiVoice('Zed'")
+    assert "GeminiVoice('Zed', 'Narrator', 'male', 'low', \"It's warm.\")" in source
 
 
 if __name__ == "__main__":
@@ -69,3 +79,4 @@ if __name__ == "__main__":
     test_tiers_and_gaps()
     test_pcm_duration()
     test_catalog_voices()
+    test_catalog_module()

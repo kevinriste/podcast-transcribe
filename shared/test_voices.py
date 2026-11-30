@@ -184,6 +184,18 @@ def test_gemini_38_prices() -> None:
     assert abs(cost("gemini-3.8-flash-tts", 1_000_000, batch=True, on=january) - 9.0 * ratio) < 1e-9
 
 
+def test_catalog_speakers_per_model() -> None:
+    """3.8 models accept the whole catalog; older models keep the original 30 speakers."""
+    assert set(voices.GEMINI_SPEAKERS) <= set(voices.gemini_speakers("gemini-3.8-flash-tts"))
+    assert "Storyteller 1" in voices.gemini_speakers("gemini-3.8-flash-lite-tts")
+    assert voices.gemini_speakers("gemini-3.1-flash-tts-preview") == voices.GEMINI_SPEAKERS
+    assert voices.validate_setting(voices.VoiceSetting("gemini-3.8-flash-tts:Storyteller 1")) == []
+    assert voices.validate_setting(voices.VoiceSetting("gemini-3.8-flash-tts:Kore")) == []
+    assert voices.validate_setting(voices.VoiceSetting("gemini-3.1-flash-tts-preview:Storyteller 1")) == [
+        "unknown speaker: Storyteller 1"
+    ]
+
+
 if __name__ == "__main__":
     test_voice_catalog()
     test_validation_and_cost()
@@ -193,3 +205,4 @@ if __name__ == "__main__":
     test_gemini_prepends_style()
     test_observed_gemini_ratio()
     test_gemini_38_prices()
+    test_catalog_speakers_per_model()

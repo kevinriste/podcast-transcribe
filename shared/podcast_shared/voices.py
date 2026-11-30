@@ -23,6 +23,8 @@ from google.cloud import texttospeech
 from google.genai.interactions import Interaction
 from pydub import AudioSegment
 
+from podcast_shared.gemini_voices import GEMINI_VOICE_CATALOG
+
 CLASSIC_TIERS = ("standard", "wavenet", "neural2", "studio", "chirp-hd", "chirp3-hd")
 GEMINI_MODELS = {
     "gemini-2.5-flash-preview-tts": "Gemini 2.5 Flash",
@@ -63,6 +65,23 @@ GEMINI_SPEAKERS = (
     "Zephyr",
     "Zubenelgenubi",
 )
+# Models that accept every voice in gemini_voices.GEMINI_VOICE_CATALOG (discover_voices.py's catalog_voice probe,
+# 2026-11-29). The older models accept only the original GEMINI_SPEAKERS.
+FULL_CATALOG_MODELS = frozenset({"gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"})
+
+
+def gemini_speakers(model: str) -> tuple[str, ...]:
+    """Speaker names a Gemini model accepts.
+
+    Returns:
+        The full catalog for FULL_CATALOG_MODELS, otherwise the original 30 speakers.
+
+    """
+    if model in FULL_CATALOG_MODELS:
+        return tuple(v.name for v in GEMINI_VOICE_CATALOG)
+    return GEMINI_SPEAKERS
+
+
 STYLE_PRESETS = {
     "None": "",
     "Whisper": "whispering softly and intimately",
@@ -249,9 +268,9 @@ def validate_setting(s: VoiceSetting) -> list[str]:
     errors: list[str] = []
     speaker, model = parse_voice(s.voice)
     if model is not None:
-        if "tts" not in model or model.startswith("gemini-3.8-"):
+        if "tts" not in model:
             errors.append(f"unsupported Gemini model: {model}")
-        if speaker not in GEMINI_SPEAKERS:
+        if speaker not in gemini_speakers(model):
             errors.append(f"unknown speaker: {speaker}")
         if not isclose(s.speed, 1.0):
             errors.append("speed does not apply to Gemini")

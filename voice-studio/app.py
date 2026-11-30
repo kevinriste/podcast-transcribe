@@ -15,10 +15,12 @@ from podcast_shared import (
     CLASSIC_TIERS,
     GEMINI_MODELS,
     GEMINI_SPEAKERS,
+    GEMINI_VOICE_CATALOG,
     PRICES_PER_1M_CHARS,
     STYLE_PRESETS,
     VoiceSetting,
     estimate_cost_usd,
+    gemini_speakers,
     get_gemini_client,
     list_gemini_models,
     tier_of,
@@ -215,6 +217,11 @@ def catalog() -> dict[str, object]:
             for model in get_gemini_models()
         },
         "gemini_speakers": GEMINI_SPEAKERS,
+        "gemini_speakers_by_model": {model: gemini_speakers(model) for model in get_gemini_models()},
+        "gemini_voice_info": {
+            v.name: {"persona": v.persona, "gender": v.gender, "pitch": v.pitch, "description": v.description}
+            for v in GEMINI_VOICE_CATALOG
+        },
         "style_presets": STYLE_PRESETS,
     }
 

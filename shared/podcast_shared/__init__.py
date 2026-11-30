@@ -19,6 +19,8 @@ from podcast_shared.describe import VisionRejectedError as VisionRejectedError
 from podcast_shared.describe import VisionUnavailableError as VisionUnavailableError
 from podcast_shared.describe import describe_image as describe_image
 from podcast_shared.describe import enrich_images as enrich_images
+from podcast_shared.gemini_voices import GEMINI_VOICE_CATALOG as GEMINI_VOICE_CATALOG
+from podcast_shared.gemini_voices import GeminiVoice as GeminiVoice
 from podcast_shared.html_body import BODY_FORMAT_HTML as BODY_FORMAT_HTML
 from podcast_shared.html_body import HtmlBody as HtmlBody
 from podcast_shared.html_body import parse_html_body as parse_html_body
@@ -46,6 +48,7 @@ from podcast_shared.structural_extract import find_content_region as find_conten
 from podcast_shared.structural_extract import find_content_region_matched as find_content_region_matched
 from podcast_shared.structural_extract import serialize_blocks as serialize_blocks
 from podcast_shared.voices import CLASSIC_TIERS as CLASSIC_TIERS
+from podcast_shared.voices import FULL_CATALOG_MODELS as FULL_CATALOG_MODELS
 from podcast_shared.voices import GEMINI_MODELS as GEMINI_MODELS
 from podcast_shared.voices import GEMINI_SPEAKERS as GEMINI_SPEAKERS
 from podcast_shared.voices import PRICES_PER_1M_CHARS as PRICES_PER_1M_CHARS
@@ -56,6 +59,7 @@ from podcast_shared.voices import clean_custom_style as clean_custom_style
 from podcast_shared.voices import estimate_cost_usd as estimate_cost_usd
 from podcast_shared.voices import gemini_cost_usd as gemini_cost_usd
 from podcast_shared.voices import gemini_samples as gemini_samples
+from podcast_shared.voices import gemini_speakers as gemini_speakers
 from podcast_shared.voices import list_gemini_models as list_gemini_models
 from podcast_shared.voices import parse_voice as parse_voice
 from podcast_shared.voices import record_gemini_sample as record_gemini_sample
