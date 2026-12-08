@@ -12,7 +12,6 @@
 !/request*.json
 /dropcaster-docker/new-index.rss
 /dropcaster-docker/new-index-evergreen.rss
-/other-sites/*
 /rss/diagnosis/
 /lint-reports/
 /prepare-text/filters.yaml
